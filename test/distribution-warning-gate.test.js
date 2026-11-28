@@ -117,3 +117,29 @@ test("unavailable healing releases a stalled workarea gate for one reassessment"
   assert.equal(d.workareaBlocked, null);
   assert.equal(plan.tasks[0].actions[0].type, "mine_vein");
 });
+
+test("low-health bot without food exits a trial chamber through the safest observed walkable neighbor", async () => {
+  const events = new EventBus();
+  let modelCalls = 0;
+  const d = new NativeDistribution({
+    eventBus: events,
+    provider: { createAutomationPlan: async () => { modelCalls++; return { tasks: [] }; } },
+    memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) }, filePath: null
+  });
+  const plan = await d.replan({
+    status: { alive: true, ready: true, health: 6.5, food: 17, on_ground: true, dimension: "overworld", pos: [179.5, 1, 16.5], nearest_hostile: { name: "skeleton", pos: [179.4, -14, 23.2] } },
+    inventory: { items: [] },
+    blocks: { blocks: { trial_spawner: { nearest: [189, 6, 4], dist: 11 }, vault: { nearest: [184, 2, 11], dist: 6 } } },
+    spatial: {
+      origin: [179, 1, 16],
+      columns: [
+        { direction: "-x", dx: -1, dz: 0, known: true, walkable: true },
+        { direction: "-z", dx: 0, dz: -1, known: true, walkable: true },
+        { direction: "x", dx: 1, dz: 0, known: true, walkable: false },
+        { direction: "z", dx: 0, dz: 1, known: true, walkable: false }
+      ]
+    }
+  }, { nativeState: { combat: { healingDeferred: { health: 6.5, food: 17, dimension: "overworld" } } } });
+  assert.equal(modelCalls, 0);
+  assert.deepEqual(plan.tasks[0].actions, [{ type: "move_to", params: { target: [178, 1, 16], construct: false } }]);
+});

@@ -183,6 +183,42 @@ export class NativeDistribution {
     }
     const hasAuthoritativeContinuation = Boolean(this.continuingTask && this.resumeExact);
     const healingDeferred = !nextTask && canContinueWithoutHealing(status, nativeState);
+    const edible = /^(?:bread|apple|golden_apple|cooked_|baked_potato|potato|carrot|beetroot|melon_slice|sweet_berries|glow_berries|dried_kelp|honey_bottle|cookie|pumpkin_pie|rotten_flesh|chorus_fruit)/;
+    const carriedItems = snapshot?.inventory?.items || [];
+    const hasFood = carriedItems.some(item => edible.test(String(item.name || "").replace(/^minecraft:/, "")));
+    const current = snapshot?.status?.pos;
+    const origin = snapshot?.spatial?.origin;
+    const markers = Object.entries(snapshot?.blocks?.blocks || {})
+      .filter(([name, block]) => ["trial_spawner", "vault"].includes(name) && Array.isArray(block.nearest) && Number(block.dist) <= 20)
+      .map(([, block]) => block.nearest);
+    if (healingDeferred && Number(status.health) < 10 && !hasFood && current?.length === 3 && origin?.length === 3 && markers.length) {
+      const hostile = snapshot?.status?.nearest_hostile?.pos || snapshot?.entities
+        ?.filter(entity => ["hostile", "monster"].includes(entity.type) && Array.isArray(entity.pos))
+        .sort((a, b) => Number(a.dist) - Number(b.dist))[0]?.pos;
+      const threats = [...markers, ...(Array.isArray(hostile) ? [hostile] : [])];
+      const exits = (snapshot.spatial?.columns || []).filter(column => column.known && column.walkable && Math.abs(column.dx) + Math.abs(column.dz) === 1);
+      exits.sort((a, b) => {
+        const score = column => threats.reduce((total, point) => {
+          const from = Math.hypot(current[0] - point[0], current[2] - point[2]);
+          const to = Math.hypot(origin[0] + column.dx - point[0], origin[2] + column.dz - point[2]);
+          return total + to - from;
+        }, 0);
+        return score(b) - score(a);
+      });
+      if (exits.length) {
+        const exit = exits[0];
+        const target = [origin[0] + exit.dx, origin[1], origin[2] + exit.dz];
+        const plan = normalizeNativePlan({
+          rationale: "低血且无食物时，从试炼结构沿已验证可走格撤离",
+          priorities: ["确定性脱离试炼结构"],
+          tasks: [{ id: "trial-structure-exit", title: "沿安全落脚点离开试炼结构", actions: [{ type: "move_to", params: { target, construct: false } }] }]
+        });
+        this.currentPlan = plan;
+        this.events.emit("distribution-output", { raw: plan, plan, context: { layer: "distribution", localPolicy: true, exitTarget: target } });
+        await this.persist();
+        return plan;
+      }
+    }
     if (healingDeferred && this.workareaBlocked?.checked) {
       this.workareaBlocked = null;
       this.workareaFailureCount = 0;
