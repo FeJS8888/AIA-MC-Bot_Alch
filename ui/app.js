@@ -3,6 +3,12 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&a
 const pretty = value => esc(JSON.stringify(value, null, 2));
 const time = value => value ? new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "--";
 const number1 = value => Number.isFinite(Number(value)) ? Number(value).toFixed(1) : "--";
+async function readResponse(response) {
+  const text = await response.text();
+  if (!text) return {};
+  try { return JSON.parse(text); }
+  catch { return { ok: false, error: text.trim() || `HTTP ${response.status}` }; }
+}
 let showRaw = false;
 const CONFIG_STORAGE_KEY = "minecraft-agent-debug-config";
 const controlDialog = $("#control-dialog");
@@ -74,14 +80,14 @@ $("#restart-agent").addEventListener("click", async event => {
   $("#control-error").textContent = "正在保存状态并载入更新…";
   try {
     const response = await fetch("/api/runtime/restart", { method: "POST" });
-    const result = await response.json(); if (!response.ok || result.ok === false) throw new Error(result.error || "重启失败");
+    const result = await readResponse(response); if (!response.ok || result.ok === false) throw new Error(result.error || `重启失败（HTTP ${response.status}）`);
     $("#control-error").textContent = "Agent 已用更新后的代码重启。";
   } catch (error) { $("#control-error").textContent = error.message; }
   finally { await poll(); setControlBusy(false); }
 });
 $("#refresh-space").addEventListener("click", async event => {
   const button = event.currentTarget; button.disabled = true;
-  try { const response = await fetch("/api/debug/space", { method: "POST" }); const result = await response.json(); if (!response.ok) throw new Error(result.error); await poll(); }
+  try { const response = await fetch("/api/debug/space", { method: "POST" }); const result = await readResponse(response); if (!response.ok || result.ok === false) throw new Error(result.error || `空间探测失败（HTTP ${response.status}）`); await poll(); }
   catch (error) { $("#space-notes").textContent = error.message; }
   finally { button.disabled = false; }
 });
@@ -114,7 +120,7 @@ $("#start-agent").addEventListener("click", async event => {
   setControlBusy(true);
   try {
     const response = await fetch("/api/runtime/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(launchInput()) });
-    const body = await response.json().catch(() => ({}));
+    const body = await readResponse(response);
     if (!response.ok || body.ok === false) throw new Error(body.error || `启动失败 (${response.status})`);
     saveConfig();
     $("#mc-password").value = "";
@@ -129,7 +135,7 @@ $("#new-session").addEventListener("click", async () => {
   setControlBusy(true); $("#control-error").textContent = "正在归档上一轮并启动新一轮…";
   try {
     const response = await fetch("/api/runtime/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ durationHours: Number($("#session-hours").value), unlimitedTokens: $("#session-unlimited").checked, inputTokens: Number($("#session-input").value), outputTokens: Number($("#session-output").value), planningGoal: $("#session-goal").value.trim(), config: launchInput() }) });
-    const result = await response.json().catch(() => ({}));
+    const result = await readResponse(response);
     if (!response.ok || result.ok === false) throw new Error(result.error || `开启失败 (${response.status})`);
     saveConfig(); $("#mc-password").value = ""; $("#llm-api-key").value = "";
     $("#control-error").textContent = "新一轮已启动；上一轮记录已归档，当前窗口重新计时。";
@@ -142,7 +148,7 @@ $("#stop-agent").addEventListener("click", async () => {
   error.textContent = "正在停止…";
   try {
     const response = await fetch("/api/runtime/stop", { method: "POST" });
-    const body = await response.json().catch(() => ({}));
+    const body = await readResponse(response);
     if (!response.ok) throw new Error(body.error || `停止失败 (${response.status})`);
     error.textContent = "Agent 已停止。";
   } catch (err) { error.textContent = err.message; }
@@ -155,7 +161,7 @@ $("#send-debug-hint").addEventListener("click", async () => {
   button.disabled = true;
   try {
     const response = await fetch("/api/debug/hints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: input.value.trim() }) });
-    const body = await response.json().catch(() => ({}));
+    const body = await readResponse(response);
     if (!response.ok || body.ok === false) throw new Error(body.error || `添加失败 (${response.status})`);
     input.value = "";
     await poll();
@@ -170,7 +176,7 @@ $("#run-reflection").addEventListener("click", async event => {
   button.disabled = true;
   try {
     const response = await fetch("/api/debug/reflection", { method: "POST" });
-    const body = await response.json().catch(() => ({}));
+    const body = await readResponse(response);
     if (!response.ok) throw new Error(body.error || `总结失败 (${response.status})`);
     render.lastState && render({ ...render.lastState, reflection: body });
   } catch (error) {
@@ -537,7 +543,7 @@ $("#chat-enabled").addEventListener("change", async event => {
   checkbox.disabled = true;
   try {
     const response = await fetch("/api/runtime/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: requested }) });
-    const result = await response.json().catch(() => ({}));
+    const result = await readResponse(response);
     if (!response.ok || result.ok === false) throw new Error(result.error || `聊天设置失败 (${response.status})`);
   } catch (error) {
     checkbox.checked = !requested;

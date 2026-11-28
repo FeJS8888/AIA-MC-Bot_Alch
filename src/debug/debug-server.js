@@ -103,7 +103,12 @@ export class DebugServer {
           try { return this.json(res, 200, await this.onReflection()); }
           catch (error) { return this.json(res, 500, { ok: false, error: error.message || "总结失败" }); }
         }
-        if (req.method !== "GET") return this.respond(res, 405, "Method Not Allowed", "text/plain");
+        // Keep API failures machine-readable. Older UI builds call response.json()
+        // directly, so a plain-text 405 would surface as "Unexpected token 'M'".
+        if (req.method !== "GET") {
+          if (url.pathname.startsWith("/api/")) return this.json(res, 405, { ok: false, error: "Method Not Allowed", method: req.method, path: url.pathname });
+          return this.respond(res, 405, "Method Not Allowed", "text/plain");
+        }
         if (url.pathname === "/api/debug/state") {
           try { return this.json(res, 200, this.store.snapshot()); }
           catch (error) { return this.json(res, 200, { status: "error", lastError: error.message }); }

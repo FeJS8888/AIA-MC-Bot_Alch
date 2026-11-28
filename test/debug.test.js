@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HumanTraceStore } from "../src/debug/human-trace-store.js";
+import { runDeathRecovery } from "../src/runtime.js";
 
 function worldModelStub() {
   const events = new EventBus();
@@ -41,9 +42,59 @@ test("Strategy prompt contains the layer-specific surrounding environment", asyn
   assert.equal(userPayload.layer, "distribution");
   assert.match(payload.messages[0].content, /只返回合法 JSON/);
   assert.match(payload.messages[0].content, /dig_many/);
-  assert.doesNotMatch(payload.messages[0].content, /chat、/);
+  assert.match(payload.messages[0].content, /聊天开关关闭，严禁生成 chat 动作/);
   assert.deepEqual(userPayload.layer_context.status.position, [1, 2, 3]);
   assert.deepEqual(userPayload.layer_context.risks.risks, ["nearby_hostile"]);
+});
+
+test("Distribution prompt only permits chat when the GUI setting is enabled", async () => {
+  const prompts = [];
+  const provider = new OpenAICompatibleProvider({
+    baseUrl: "http://llm.test/v1",
+    apiKey: "test-key",
+    model: "test-model",
+    fetchImpl: async (_url, options) => {
+      prompts.push(JSON.parse(options.body).messages[0].content);
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"rationale":"ok","tasks":[]}' } }] }) };
+    }
+  });
+  provider.budget = { session: () => null, reserve: () => null, settle() {} };
+  await provider.createAutomationPlan({ context: {}, activePlan: null, chatEnabled: false });
+  await provider.createAutomationPlan({ context: {}, activePlan: null, chatEnabled: true });
+  assert.match(prompts[0], /GUI 游戏聊天开关已关闭，严禁输出或调用 chat/);
+  assert.match(prompts[1], /游戏聊天已由 GUI 授权/);
+});
+
+test("nighttime work stays underground when equipped and seeks shelter instead of wandering on the surface", async () => {
+  let prompt = "";
+  const provider = new OpenAICompatibleProvider({
+    baseUrl: "http://llm.test/v1", apiKey: "test-key", model: "test-model",
+    fetchImpl: async (_url, options) => {
+      prompt = JSON.parse(options.body).messages[0].content;
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"mission":"night mining","horizon":"night","objectives":[],"route":[],"risks":[],"principles":[]}' } }] }) };
+    }
+  });
+  provider.budget = { session: () => null, reserve: () => null, settle() {} };
+  await provider.createStrategy({ context: {}, activePlan: null });
+  assert.match(prompt, /夜间不在地表游荡/);
+});
+
+test("death recovery serializes cancellation before starting loot recovery", async () => {
+  const calls = [];
+  let busy = true;
+  let finishInterrupt;
+  const interrupted = new Promise(resolve => { finishInterrupt = resolve; });
+  const executor = {
+    get busy() { return busy; },
+    async interrupt() { calls.push("interrupt");if (busy) await interrupted; },
+    async priority(action, source) { assert.equal(busy, false);calls.push(source);assert.equal(action.type, "recover_loot");return { ok: true }; }
+  };
+  const recovering = runDeathRecovery(executor, { pos: [1, 61, 2] });
+  await Promise.resolve();
+  assert.deepEqual(calls, ["interrupt"]);
+  busy = false;finishInterrupt();
+  await recovering;
+  assert.deepEqual(calls, ["interrupt", "death-recovery"]);
 });
 
 test("Debug store records strategy, tool and Tac streams", () => {
@@ -86,6 +137,18 @@ test("Debug server serves the dashboard and JSON state", async () => {
   assert.match(html, /Agent 调试台/);
   assert.equal(state.status, "online");
   await server.stop();
+});
+
+test("Debug server returns JSON for an API method mismatch", async () => {
+  const server = new DebugServer({ store: { snapshot: () => ({ status: "online" }) }, port: 0 });
+  try {
+    const address = await server.start();
+    const response = await fetch(`${address}/api/debug/state`, { method: "POST" });
+    assert.equal(response.status, 405);
+    assert.deepEqual(await response.json(), { ok: false, error: "Method Not Allowed", method: "POST", path: "/api/debug/state" });
+  } finally {
+    await server.stop();
+  }
 });
 
 test("Debug server stays available when Agent startup fails", async () => {
