@@ -120,7 +120,7 @@ void Engine::navigate(P goal,bool construct){
 }
 void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpenSpace,int ironTarget){
   if(std::abs(v[0])+std::abs(v[2])!=1||v[1]!=0||steps<1||steps>64)throw Failure("bad_args","阶梯需水平轴方向与1到64级数量");
-  const bool caveMode=!exploringCave&&hasIronArmor(inventory());
+  const bool caveMode=!exploringCave&&hasCaveArmor(inventory());
   if(caveMode&&state.contains("constructionCaveDetour")&&state["constructionCaveDetour"].is_object()&&state["constructionCaveDetour"].value("active",false))exploreMiningCave(point(state["constructionCaveDetour"]["checkpoint"]),state["constructionCaveDetour"],up?"staircase_up":"staircase_down");
   P feet=point(status()["pos"]),start=feet;
   int oresCollected=0,backfilled=0,lastScanStep=0;
@@ -151,6 +151,8 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     if(n==0){scan(feet,harvested);feet=point(status()["pos"]);}
     const int dugBeforeStep=blocksDug;
     P next=add(feet,{v[0],up?1:-1,v[2]});P ground=add(next,{0,-1,0});
+    if(const auto marker=trialChamberMarker(next))
+      throw Failure("trial_chamber_boundary","阶梯绕开试炼大厅，需调整方向",{{"pos",jp(next)},{"marker",jp(*marker)}});
     if(up&&material.empty()&&!support(block(ground,true))){
       const std::array<P,4> candidates={v,P{-v[2],0,v[0]},P{v[2],0,-v[0]},P{-v[0],0,-v[2]}};
       bool foundNaturalStep=false;
@@ -247,7 +249,31 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
   }
 }
 void Engine::bridge(P goal,std::string material){P feet=point(status()["pos"]);if(feet[1]!=goal[1])throw Failure("bad_args","水平搭路的目标须同高");api("posture",{{"sneak",true}});try{corridor(goal,material,true);}catch(...){try{api("posture",J::object());}catch(...){}throw;}api("posture",J::object());}
-void Engine::pillar(int height,std::string material){if(height<1||height>32)throw Failure("bad_args","垫高范围1到32");for(int i=0;i<height;i++){auto s=status();P feet=point(s["pos"]);safeStand(feet);if(!air(block(add(feet,{0,2,0}),true)))throw Failure("no_headroom","垫高需要脚部到头顶三格净空");auto item=material.empty()?filler():material;if(count(inventory(),item)<1)throw Failure("missing_item","垫高材料不足");api("control",{{"jump",true},{"ms",300}});auto airborne=status();if(airborne["pos"][1].get<double>()<feet[1]+0.9)throw Failure("no_progress","跳跃高度不足，不放置脚下方块");api("place",{{"item",item},{"pos",jp(feet)}});if(!support(block(feet,true)))throw Failure("place_not_applied","垫高方块未被确认");auto landed=status();if(point(landed["pos"])[1]<feet[1]+1)throw Failure("navigation_failed","未站上垫高方块");progress("pillar",{{"completed",i+1},{"total",height}});}}
+void Engine::pillar(int height,std::string material){
+  if(height<1||height>32)throw Failure("bad_args","垫高范围1到32");
+  for(int i=0;i<height;i++){
+    auto before=status();P feet=point(before["pos"]);safeStand(feet);
+    if(!air(block(add(feet,{0,2,0}),true)))throw Failure("no_headroom","垫高需要脚部到头顶三格净空");
+    auto item=material.empty()?filler():material;if(count(inventory(),item)<1)throw Failure("missing_item","垫高材料不足");
+    try{
+      if(before.value("supports_jump_place",false)){
+        api("place",{{"item",item},{"pos",jp(feet)},{"jump",true}});
+      }else{
+        api("control",{{"jump",true},{"ms",300}});
+        if(status()["pos"][1].get<double>()<feet[1]+0.9)throw Failure("no_progress","跳跃高度不足");
+        api("place",{{"item",item},{"pos",jp(feet)}});
+      }
+    }catch(const Failure& e){
+      static const std::set<std::string> uncertain={"no_progress","place_failed","blocked_by_self","place_not_applied"};
+      if(!uncertain.count(e.code)||name(block(feet,true))!=item)throw;
+    }
+    if(name(block(feet,true))!=item)throw Failure("place_not_applied","跳跃放置后垫块未被确认");
+    P actual=point(status()["pos"]);
+    if(actual!=add(feet,{0,1,0})||!stand(actual))
+      throw Failure("navigation_failed","跳跃放置后未站稳在新垫块上",{{"before",jp(feet)},{"actual",jp(actual)}});
+    progress("pillar",{{"completed",i+1},{"total",height},{"pos",jp(actual)}});
+  }
+}
 void Engine::restoreMiningPosition(P work){
   P feet=point(status()["pos"]),floor=add(work,{0,-1,0});
   if(distance(feet,work)<=4.5&&air(block(work,true))&&air(block(add(work,{0,1,0}),true))){

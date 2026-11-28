@@ -47,8 +47,20 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   const topUpWood = (target, exploreSteps = 4) => ({ type: "chop_tree", params: { targetCount: target, radius: 32, exploreSteps } });
 
   if (tier >= 2) {
-    if (!openAtNight) return null;
-    return choose("夜间转入地下作业", ...stairs("staircase_down", 4));
+    if (openAtNight) return choose("夜间转入地下作业", ...stairs("staircase_down", 4));
+    const owns = name => count(name) > 0 || [inventory.held, inventory.offhand, ...Object.values(inventory.armor || {})]
+      .some(item => String(item?.name).replace(/^minecraft:/, "") === name);
+    const ironOrBetter = part => ["iron", "diamond", "netherite"].some(material => owns(material + "_" + part));
+    const missing = [["chestplate", 8], ["leggings", 7], ["helmet", 5], ["boots", 4]]
+      .filter(([part]) => !ironOrBetter(part) && !owns("copper_" + part));
+    if (!missing.length || count("copper_ingot") + count("raw_copper") < 4) return null;
+    if (!["axe", "shovel", "sword"].every(ironOrBetter) || !owns("shield") || count("torch") < 8) return null;
+    const options = missing.filter(([, cost]) => count("copper_ingot") >= cost).map(([part]) => craft("copper_" + part));
+    const deficit = missing.reduce((sum, [, cost]) => sum + cost, 0) - count("copper_ingot");
+    const batch = Math.min(deficit, count("raw_copper"), Math.floor(fuel));
+    const furnaceNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "furnace" && block.dist <= 8);
+    if (batch > 0 && (count("furnace") || furnaceNearby)) options.push({ type: "workshop", params: { mode: "smelt", item: "raw_copper", count: batch } });
+    return choose("利用现有铜料补齐探索护甲", ...options);
   }
   if (tier === -1 && wood >= (count("crafting_table") || tableNearby ? 0 : 4) + (count("stick") >= 2 ? 3 : 5)) {
     const task = choose("合成木镐", craft("wooden_pickaxe"));

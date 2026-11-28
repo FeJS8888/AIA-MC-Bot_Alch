@@ -124,10 +124,38 @@ test('completely enclosed water reports no air route and retains buoyancy instea
 });
 
 test('fishbone explores a new side cavern then returns to its original recorded lane',async()=>{
-  const world=miningWorld(([x,y,z])=>x===0&&z===0&&y>=64||x===1&&z>=1&&z<=2&&[64,65].includes(y)?'air':'stone');
+  const world=withArmor(miningWorld(([x,y,z])=>x===0&&z===0&&y>=64||x===1&&z>=1&&z<=2&&[64,65].includes(y)?'air':'stone'));
   await scenario(world.api,async b=>{
     const out=await b.run('fishbone_mine',{laneId:'cave',direction:'x',length:2,branchEvery:3}).promise;
     assert.equal(out.result.stopReason,'lane_complete');const lane=out.state.fishboneRoutes['fishbone:cave'];assert.deepEqual(lane.origin,[0,64,0]);assert.deepEqual(lane.end,[2,64,0]);assert.equal(lane.mainStep,2);assert.equal(lane.mainBlocked,undefined);assert.equal(lane.caveDetour.active,false);assert.ok(Object.keys(out.state.caveSurveys).length>0);assert.ok(world.moves.some(p=>p[2]>1));assert.deepEqual(world.pos,[2.5,64,.5]);assert.ok(world.digs.every(p=>[64,65].includes(p[1])));
+  });
+});
+
+test('cave interruption preserves the fishbone checkpoint across jobs and avoids a trial chamber branch',async()=>{
+  const world=withArmor(miningWorld(([x,y,z])=>{
+    if(x===1&&z===-2&&y===63)return 'tuff_bricks';
+    return (x===0&&z===0&&y>=64)||(x===1&&z!==0&&Math.abs(z)<=3&&[64,65].includes(y))?'air':'stone';
+  }));
+  let interrupt=true;
+  const request=world.api.request;
+  world.api.request=async(url,options)=>{
+    const reply=await request(url,options);
+    if(url==='/status'&&interrupt&&world.pos[2]>2)reply.result.health=4;
+    return reply;
+  };
+  await scenario(world.api,async bridge=>{
+    const events=[];
+    await assert.rejects(bridge.run('fishbone_mine',{laneId:'original',direction:'x',length:2,branchEvery:3},{onProgress:phase=>events.push(phase.phase)}).promise,e=>e.code==='survival_priority');
+    assert.ok(events.includes('fishbone_paused_for_cave'));
+    assert.ok(!world.digs.some(([x])=>x===2));
+    interrupt=false;
+    const out=await bridge.run('fishbone_mine',{laneId:'different',direction:'z',length:3},{onProgress:phase=>events.push(phase.phase)}).promise;
+    assert.equal(out.result.laneId,'original');
+    assert.equal(out.result.stopReason,'lane_complete');
+    assert.ok(events.includes('fishbone_resumed_after_cave'));
+    assert.ok(Object.values(out.state.caveSurveys).some(survey=>Object.values(survey.avoidedEntrances||{}).some(entry=>entry.block==='tuff_bricks')));
+    assert.ok(world.moves.every(([, , z])=>z>=0));
+    assert.deepEqual(world.pos,[2.5,64,.5]);
   });
 });
 

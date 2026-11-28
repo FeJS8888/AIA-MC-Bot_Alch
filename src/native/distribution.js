@@ -183,10 +183,12 @@ export class NativeDistribution {
       const healingDeferred = !nextTask && canContinueWithoutHealing(snapshot?.status, nativeState);
       const resumeAfterProtection = healingDeferred && this.lastFailure?.error?.code === "survival_priority"
         && this.continuingTask?.actions?.[0]?.type !== "navigation_recover";
+      const resumeAfterCaveThreat = this.lastFailure?.error?.code === "cave_threat_blocked"
+        && Number(status.nearest_hostile?.dist ?? Infinity) > 12;
       if (snapshot?.status?.alive !== false && this.continuingTask && !nextTask
-          && ((this.resumeExact && !this.lastFailure) || resumeAfterProtection)) {
+          && ((this.resumeExact && !this.lastFailure) || resumeAfterProtection || resumeAfterCaveThreat)) {
         const task = this.continuingTask;
-        if (resumeAfterProtection) this.lastFailure = null;
+        if (resumeAfterProtection || resumeAfterCaveThreat) this.lastFailure = null;
         const plan = { planId: `resume-${task.id}-${randomUUID()}`, rationale: "继续上次中断的原任务，并从已记录进度接续", priorities: ["保持原任务"], tasks: [{ ...task, actions: task.actions }], createdAt: Date.now() };
         this.currentPlan=plan;this.resumeExact=false;this.events.emit("distribution-output",{raw:plan,plan,context:{layer:"distribution",taskContinuity:{mode:"continue_incomplete",activeTask:task},continuationProgress:this.continuationProgress},resumed:true});await this.persist();return plan;
       }

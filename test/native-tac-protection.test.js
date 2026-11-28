@@ -120,3 +120,32 @@ test('interrupted protection remembers its own shelter and reopens both doorway 
   const blocks=[[1,64,0],[1,65,0],[-1,64,0],[-1,65,0],[0,66,0]],w=escapeWorld({savedBlocks:blocks,clearAfter:0});
   await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'}).promise;assert.equal(out.result.protected,true);assert.deepEqual(w.digs,[[1,64,0],[1,65,0]]);},{combat:{protection:{active:true,dimension:'overworld',blocks}}});
 });
+
+test('cliff shelter attaches a foundation to the ledge before building the unsupported wall',async()=>{
+  const foundation=[1,63,0],wall=[1,64,0],roof=[1,65,0];
+  const key=q=>JSON.stringify(q);
+  const building=new Map(),placements=[];
+  const block=([x,y,z])=>building.get(key([x,y,z]))||(x>0?'air':x===0&&z===0&&[64,65].includes(y)?'air':'stone');
+  let checks=0;
+  const api={async request(url,{body={}}={}){
+    let result={};
+    if(url==='/status')result={pos:[.5,64,.5],alive:true,ready:true,dimension:'overworld',health:12,food:20,on_ground:true,held:{name:'stone_pickaxe'}};
+    else if(url==='/inventory')result={items:[{name:'cobblestone',count:3},{name:'stone_pickaxe',count:1}],empty_slots:34};
+    else if(url==='/get_entities')result={entities:++checks===1?[zombie(1,[2.5,64,.5])]:[]};
+    else if(url==='/get_block')result={name:block(body.pos),diggable:true};
+    else if(url==='/place'){
+      placements.push(body.pos);
+      building.set(key(body.pos),'cobblestone');
+    }
+    else if(url==='/dig')building.set(key(body.pos),'air');
+    else if(url!=='/posture'&&url!=='/look'&&url!=='/equip')throw new Error(url);
+    return {ok:true,result};
+  }};
+  await scenario(api,async bridge=>{
+    const out=await bridge.run('survive',{kind:'surrounded'}).promise;
+    assert.equal(out.result.protected,true);
+    assert.deepEqual(placements,[foundation,wall,roof]);
+    assert.equal(block(foundation),'cobblestone');
+    assert.equal(block(wall),'air');
+  });
+});

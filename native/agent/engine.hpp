@@ -52,6 +52,27 @@ inline bool hasIronArmor(const J& inv){
   if(inv.contains("armor")&&inv["armor"].is_object())for(const auto& item:inv["armor"])inspect(item);
   return parts.size()==4;
 }
+inline bool hasCopperArmor(const J& inv){
+  std::set<std::string> parts;
+  auto inspect=[&](const J& item){if(!item.is_object()||item.value("count",1)<1)return;for(auto part:{"helmet","chestplate","leggings","boots"})for(auto tier:{"copper","iron","diamond","netherite"})if(name(item)==std::string(tier)+"_"+part)parts.insert(part);};
+  for(const auto& item:inv.value("items",J::array()))inspect(item);
+  if(inv.contains("armor")&&inv["armor"].is_object())for(const auto& item:inv["armor"])inspect(item);
+  return parts.size()==4;
+}
+inline bool hasIronMiningKit(const J& inv){
+  const auto countItem=[&](const std::string& wanted){
+    int total=0;std::set<int> slots;
+    const auto addItem=[&](const J& item){if(!item.is_object()||name(item)!=wanted)return;const int slot=item.value("slot",-1);if(slot>=0&&!slots.insert(slot).second)return;total+=item.value("count",1);};
+    for(const auto& item:inv.value("items",J::array()))addItem(item);
+    addItem(inv.value("held",J()));addItem(inv.value("offhand",J()));return total;
+  };
+  const bool pick=countItem("iron_pickaxe")+countItem("diamond_pickaxe")+countItem("netherite_pickaxe")>0;
+  const bool axe=countItem("iron_axe")+countItem("diamond_axe")+countItem("netherite_axe")>0;
+  const bool shovel=countItem("iron_shovel")+countItem("diamond_shovel")+countItem("netherite_shovel")>0;
+  const bool sword=countItem("iron_sword")+countItem("diamond_sword")+countItem("netherite_sword")>0;
+  return pick&&axe&&shovel&&sword&&countItem("shield")>0&&countItem("torch")>=8;
+}
+inline bool hasCaveArmor(const J& inv){return hasIronArmor(inv)||(hasCopperArmor(inv)&&hasIronMiningKit(inv));}
 inline double orePriority(P feet,P ore,std::string resource,const J& inv,int xp=30){
   static const std::map<std::string,double> values={{"diamond",120},{"iron",45},{"lapis",35},{"coal",30},{"emerald",25},{"redstone",22},{"gold",18},{"copper",5},{"quartz",12}};
   if(resource.rfind("deepslate_",0)==0)resource=resource.substr(10);if(ends(resource,"_ore"))resource=resource.substr(0,resource.size()-4);
@@ -84,6 +105,7 @@ class Engine {
   void harvestOre(P p);
   void recoverOreScaffold();
   void illuminate(P feet,P heading=P{0,0,0});
+  std::optional<P> trialChamberMarker(P feet);
   bool exploreResourceGround(P origin,std::set<P>& visited);
   void navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
   void approach(P p,bool localOnly=false); void restoreMiningPosition(P p); void tool(bool wood,std::string resource=""); void deferOre(P p,std::string resource,int requiredTier); void recoverTreePillar();

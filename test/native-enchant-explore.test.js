@@ -87,9 +87,9 @@ test('mineral value outweighs a small distance difference',async()=>{
  await scenario(api,async b=>{await b.run('explore_cave',{caveId:'priority',targets:[{item:'diamond',count:1}]}).promise;assert.equal(mined[0],'deepslate_diamond_ore');});
 });
 test('mine lighting uses a side recess, accepts wall torches, and does not repeat',async()=>{
- let lit=null;const cleared=new Set(),placements=[];let torches=26;
+ let lit=null;const cleared=new Set(),placements=[];let torches=1;
  const api={async request(url,{body={}}={}){
-  if(url==='/status')return {ok:true,result:{pos:[.5,64,.5],alive:true,ready:true,health:20,food:20,dimension:'overworld',held:{name:'diamond_pickaxe',slot:36}}};
+  if(url==='/status')return {ok:true,result:{pos:[.5,64,.5],alive:true,ready:true,health:20,food:20,block_light:lit?12:0,dimension:'overworld',held:{name:'diamond_pickaxe',slot:36}}};
   if(url==='/inventory')return {ok:true,result:{items:[{name:'diamond_pickaxe',count:1,slot:36},{name:'torch',count:torches}],empty_slots:30}};
   if(url==='/find_blocks')return {ok:true,result:{blocks:[]}};
   if(url==='/get_block'){let k=body.pos.join(',');return {ok:true,result:{name:k===lit?'wall_torch':cleared.has(k)||body.pos[0]===0&&body.pos[2]===0&&[64,65].includes(body.pos[1])?'air':'stone',diggable:true}};}
@@ -97,7 +97,12 @@ test('mine lighting uses a side recess, accepts wall torches, and does not repea
   if(url==='/place'){assert.equal(body.item,'torch');assert.notEqual(body.pos[0]+','+body.pos[2],'0,0');lit=body.pos.join(',');placements.push(lit);torches--;return {ok:true,result:{}};}
   throw new Error(url);
  }};
- await scenario(api,async b=>{await b.run('explore_cave',{caveId:'lit'}).promise;await b.run('explore_cave',{caveId:'lit'}).promise;assert.equal(placements.length,1);});
+ await scenario(api,async b=>{
+  await b.run('explore_cave',{caveId:'lit'}).promise;
+  torches=2;
+  await b.run('explore_cave',{caveId:'lit'}).promise;
+  assert.equal(placements.length,1);
+ });
 });
 test('high ore aligns horizontally, builds a recorded pillar and dismantles only its own blocks',async()=>{
  let pos=[.5,64,.5],diamond=0;const placed=new Map(),removed=[],moves=[];const ore=[1,68,0],key=p=>p.join(',');

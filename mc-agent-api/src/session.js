@@ -5,6 +5,7 @@ const mineflayer = require('mineflayer')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { createMotionTracker } = require('./motion')
+const { jumpPlace } = require('./jump-place')
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
@@ -1908,6 +1909,8 @@ const api = {
       time_of_day: b.time.timeOfDay, is_day: b.time.isDay,
       raining: b.isRaining, thundering: !!b.thunderState,
       biome: feet && feet.biome && feet.biome.name, on_ground: e.onGround,
+      block_light: feet?.light ?? null, sky_light: feet?.skyLight ?? null,
+      supports_jump_place: true,
       // ready：就绪适配器确认已在目标服务器且存活，可以调用动作接口
       alive: s.alive, ready: !!(s.alive && s.isReady()), busy: s.busy && s.busy.name,
       nearest_hostile: s.nearestHostile(24),
@@ -2130,8 +2133,9 @@ const api = {
     for (const [k, v] of Object.entries(invCounts(s.bot))) if (v > (before[k] || 0)) gained[k] = v - (before[k] || 0)
     return { dug: block.name, dig_ms: digMs, tool: tool ? tool.name : 'hand', gained, ...(harvestable ? {} : { warning: 'no proper tool: block drops nothing' }) }
   },
-  async place(s, { item, x, y, z }) {
+  async place(s, { item, x, y, z, jump = false }) {
     if (!s.bot) fail('not_connected', 'bot not connected')
+    if (typeof jump !== 'boolean' || (jump && ![x, y, z].every(Number.isSafeInteger))) fail('bad_args', 'jump placement requires a boolean flag and explicit integer coordinates')
     if (x === undefined) {
       const site = autoPlaceSite(s)
       if (!site) fail('no_support', 'no free spot with solid ground within 3 blocks')
@@ -2141,6 +2145,27 @@ const api = {
     const cur = s.bot.blockAt(target)
     if (cur && cur.boundingBox !== 'empty') fail('occupied', `${cur.name} already at target`)
     const it = findItem(s, item)
+    if (jump) {
+      const bot = s.bot
+      const below = bot.blockAt(target.offset(0, -1, 0))
+      if (below?.boundingBox !== 'block') fail('no_support', 'jump placement needs a solid block directly below the target')
+      await bot.equip(it, 'hand')
+      const active = () => s.bot === bot && bot.entity && s.alive && !s.interruptedBy &&
+        (typeof s.backendActionIsCurrent !== 'function' || s.backendActionIsCurrent())
+      bot.setControlState('sneak', true)
+      try {
+        if (!await jumpPlace(bot, target, below, active)) fail('no_progress', 'jump placement did not reach the next standing level')
+      } catch (error) {
+        if (error instanceof ApiError) throw error
+        fail('place_failed', error.message)
+      } finally {
+        if (s.bot === bot) bot.setControlState('sneak', !!s.posture.sneak)
+      }
+      const placed = bot.blockAt(target)
+      if (!placed || placed.boundingBox !== 'block') fail('place_failed', 'jump placement was not confirmed')
+      if (s.placedBlocks) s.placedBlocks.set(placedBlockKey(bot.game?.dimension, target), placed.name)
+      return { placed: placed.name, pos: [x, y, z], standing_pos: fmt(bot.entity.position), sneaked: true }
+    }
     // 睡莲 / 蛙卵只能放在水面上：没有"贴着实心方块放"这回事，按视线对着下面的水用
     if (item === 'lily_pad' || item === 'frogspawn') {
       const water = waterAimTarget(s, target, item)

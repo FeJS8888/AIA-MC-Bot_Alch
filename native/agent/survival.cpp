@@ -13,6 +13,64 @@ J Engine::survive(const J& p){
     if(shield)equip("shield","off-hand");
     auto& protection=state["combat"]["protection"];if(!protection.is_object()||!protection.value("active",false)||protection.value("dimension",dimension)!=dimension)protection={{"active",true},{"origin",s["pos"]},{"at",wallms()},{"dimension",dimension},{"blocks",J::array()}};protection["kind"]=kind;save();
     std::set<std::pair<P,P>> blocked;std::vector<P> shelter;for(auto q:protection.value("blocks",J::array()))shelter.push_back(point(q));bool holding=false;int moves=0;std::string lastGeometry;
+    std::set<P> rejectedShelter;
+    const auto sealPocket=[&](P feet,bool fullHeight){
+      if(!stand(feet))return false;
+      std::vector<P> walls;
+      for(P d:dirs)for(int y=0;y<=(fullHeight?2:1);y++)walls.push_back(add(add(feet,d),{0,y,0}));
+      walls.push_back(add(feet,{0,2,0}));
+      std::vector<P> probes=walls;
+      const std::array<P,6> faces={dirs[0],dirs[1],dirs[2],dirs[3],P{0,-1,0},P{0,1,0}};
+      for(P d:dirs)probes.push_back(add(add(feet,d),{0,-1,0}));
+      const auto cells=probes;
+      for(P q:cells)for(P face:faces)probes.push_back(add(q,face));
+      observe(probes,true);
+
+      std::vector<P> pending, plan;
+      std::set<P> placedInPlan;
+      const auto hasFace=[&](P q){
+        return std::any_of(faces.begin(),faces.end(),[&](P face){
+          const P neighbor=add(q,face);
+          return placedInPlan.count(neighbor)||support(block(neighbor));
+        });
+      };
+      for(P q:walls){
+        if(support(block(q)))continue;
+        if(!air(block(q))||protectedAt(q)||rejectedShelter.count(q))return false;
+        pending.push_back(q);
+      }
+      // At a cliff the wall at foot level may have no face to attach to.
+      // Anchor it one block lower to the side of our existing floor.
+      for(P d:dirs){
+        const P wall=add(feet,d);
+        if(std::find(pending.begin(),pending.end(),wall)==pending.end()||hasFace(wall))continue;
+        const P foundation=add(wall,{0,-1,0});
+        if(air(block(foundation))&&!protectedAt(foundation)&&!rejectedShelter.count(foundation)&&hasFace(foundation)){
+          plan.push_back(foundation);placedInPlan.insert(foundation);
+        }
+      }
+      while(!pending.empty()){
+        auto next=std::find_if(pending.begin(),pending.end(),hasFace);
+        if(next==pending.end())return false;
+        plan.push_back(*next);placedInPlan.insert(*next);pending.erase(next);
+      }
+      int materials=0;
+      for(auto item:{"cobblestone","cobbled_deepslate","dirt","netherrack"})materials+=count(inv,item);
+      if(plan.empty()||materials<int(plan.size()))return false;
+      for(P q:plan){
+        if(point(status(false)["pos"])!=feet)return false;
+        try{place(q,filler());}
+        catch(const Failure& e){
+          if(e.code=="dead"||e.code=="cancelled"||e.code=="interrupted")throw;
+          rejectedShelter.insert(q);
+          progress("shelter_place_failed",{{"pos",jp(q)},{"code",e.code}});return false;
+        }
+        shelter.push_back(q);
+        protection["blocks"].push_back(jp(q));save();
+        if(q[1]<feet[1])progress("shelter_foundation",{{"pos",jp(q)},{"wall",jp(add(q,{0,1,0}))}});
+      }
+      return true;
+    };
     double lastRecoveryHealth=-1;
     int lastRecoveryFood=-1;
     long long lastHealingAt=0;
@@ -58,10 +116,12 @@ J Engine::survive(const J& p){
       if(shield)api("posture",{{"shield",true}});
       const double ex=closest["pos"][0].get<double>()-s["pos"][0].get<double>(),ez=closest["pos"][2].get<double>()-s["pos"][2].get<double>();api("look",{{"yaw",std::atan2(-ex,-ez)},{"pitch",0}});
       P feet=point(s["pos"]);std::string geometry=jp(feet).dump()+threats.dump();if(geometry!=lastGeometry){blocked.clear();lastGeometry=geometry;}
+      if(feet!=point(protection.value("lastShelterAttempt",jp(feet))))rejectedShelter.clear();
+      protection["lastShelterAttempt"]=jp(feet);
       const bool sealed=sealedAt(feet);
       if(lowHealth&&sealed&&s.value("health",20.0)>=14) {int dx=closest["pos"][0].get<double>()-s["pos"][0].get<double>(),dz=closest["pos"][2].get<double>()-s["pos"][2].get<double>();P exitDir=std::abs(dx)>std::abs(dz)?P{dx>0?-1:1,0,0}:P{0,0,dz>0?-1:1};P doorway=add(feet,exitDir);for(P q:{doorway,add(doorway,{0,1,0})})if(!air(block(q,true)))dig(q,true,false,false);protection["active"]=false;protection["safeAt"]=wallms();protection["lastPos"]=s["pos"];save();api("posture",J::object());progress("low_health_recovered",{{"health",s.value("health",0.0)},{"pos",s["pos"]}});return {{"protected",true},{"stopReason","health_recovered"},{"kind",kind},{"health",s.value("health",0.0)},{"moves",moves}};}
       struct Exit {P p;double score;};std::vector<Exit> exits;
-      if(lowHealth&&s.value("health",20.0)<14&&!sealed&&stand(feet)){std::vector<P> walls;for(P d:dirs)for(int y=0;y<=2;y++)walls.push_back(add(add(feet,d),{0,y,0}));walls.push_back(add(feet,{0,2,0}));observe(walls,true);bool allowed=true;int need=0;for(P q:walls){auto b=block(q);if(air(b)){need++;if(protectedAt(q))allowed=false;}else if(!support(b))allowed=false;}int materials=0;for(auto material:{"cobblestone","cobbled_deepslate","dirt","netherrack"})materials+=count(inv,material);if(allowed&&need>0&&materials>=need){for(P q:walls)if(air(block(q,true))){try{place(q,filler());shelter.push_back(q);protection["blocks"].push_back(jp(q));save();}catch(const Failure&e){if(e.code=="dead"||e.code=="cancelled")throw;progress("shelter_place_failed",{{"pos",jp(q)},{"code",e.code},{"message",e.what()}});allowed=false;break;}}if(allowed&&sealedAt(point(status(false)["pos"])))continue;}}
+      if(lowHealth&&s.value("health",20.0)<14&&!sealed&&sealPocket(feet,true))continue;
       for(int dx:{-1,0,1})for(int dz:{-1,0,1})if(dx||dz)for(int dy:{0,1,-1}){
         int length=dx&&dz?5:8;P q=add(feet,{dx*length,dy,dz*length});if(blocked.count({feet,q}))continue;
         double minimum=999,total=0;bool crosses=false;double vx=q[0]-feet[0],vz=q[2]-feet[2],v2=vx*vx+vz*vz;
@@ -83,12 +143,7 @@ J Engine::survive(const J& p){
       if(moved)continue;
       // An enclosed pocket can be sealed without leaving the current cell.
       // Never excavate a shelter while being surrounded or consume valuables.
-      if(stand(feet)){
-        std::vector<P> walls;for(P d:dirs){walls.push_back(add(feet,d));walls.push_back(add(add(feet,d),{0,1,0}));}walls.push_back(add(feet,{0,2,0}));observe(walls,true);bool allowed=true;int need=0;
-        for(P q:walls){auto b=block(q);if(air(b)){need++;if(protectedAt(q))allowed=false;}else if(!support(b))allowed=false;}
-        int materials=0;for(auto material:{"cobblestone","cobbled_deepslate","dirt","netherrack"})materials+=count(inv,material);
-        if(allowed&&need>0&&materials>=need)for(P q:walls)if(air(block(q,true))){try{place(q,filler());shelter.push_back(q);protection["blocks"].push_back(jp(q));save();}catch(const Failure&e){if(e.code=="dead"||e.code=="cancelled")throw;break;}}
-      }
+      sealPocket(feet,false);
       if(!holding){progress("protection_hold",{{"kind",kind},{"pos",s["pos"]},{"threats",threats.size()},{"shield",shield},{"shelterBlocks",shelter.size()},{"message","无已验证安全退路，保持防护并等待空间变化；不恢复原任务"}});holding=true;}
       if(s.value("food",20)<18)maintain(J::object());std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
@@ -126,7 +181,7 @@ J Engine::maintain(const J& p){
   // worn equipment (especially enchanted gear) as routine bag maintenance.
   if(inv.contains("armor")&&inv["armor"].is_object())for(auto [part,slot]:std::vector<std::pair<std::string,std::string>>{{"helmet","head"},{"chestplate","chest"},{"leggings","legs"},{"boots","feet"}}){
     if(!inv["armor"].contains(slot)||!inv["armor"][slot].is_null())continue;
-    for(auto tier:{"netherite","diamond","iron","chainmail","golden","leather"}){std::string item=std::string(tier)+"_"+part;if(count(inv,item)>0){equip(item,slot=="chest"?"torso":slot);inv=inventory();progress("armor_slot_filled",{{"item",item},{"slot",slot}});break;}}
+    for(auto tier:{"netherite","diamond","iron","copper","chainmail","golden","leather"}){std::string item=std::string(tier)+"_"+part;if(count(inv,item)>0){equip(item,slot=="chest"?"torso":slot);inv=inventory();progress("armor_slot_filled",{{"item",item},{"slot",slot}});break;}}
   }
   // Some third-party servers acknowledge /use_item but never finish the
   // held-item animation.  A failed food call must not abort a long native

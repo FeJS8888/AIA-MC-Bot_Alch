@@ -55,6 +55,10 @@ export const EARLY_GAME_RECIPES = Object.freeze([
   recipe("iron_sword", 1, [ingredient("iron_ingot", 2), ingredient("stick", 1)]),
   recipe("iron_shovel", 1, [ingredient("iron_ingot", 1), ingredient("stick", 2)]),
   recipe("iron_hoe", 1, [ingredient("iron_ingot", 2), ingredient("stick", 2)]),
+  recipe("copper_helmet", 1, [ingredient("copper_ingot", 5)]),
+  recipe("copper_chestplate", 1, [ingredient("copper_ingot", 8)]),
+  recipe("copper_leggings", 1, [ingredient("copper_ingot", 7)]),
+  recipe("copper_boots", 1, [ingredient("copper_ingot", 4)]),
   recipe("shears", 1, [ingredient("iron_ingot", 2)], { station: "inventory" }),
   recipe("flint_and_steel", 1, [ingredient("iron_ingot", 1), ingredient("flint", 1)], { station: "inventory" }),
   recipe("boat", 1, [ingredient("planks", 5, { group: "planks" })]),
@@ -63,7 +67,8 @@ export const EARLY_GAME_RECIPES = Object.freeze([
   recipe("ladder", 3, [ingredient("stick", 7)]),
   recipe("bread", 1, [ingredient("wheat", 3)], { station: "inventory" }),
   recipe("charcoal", 1, [ingredient("log", 1, { group: "logs" })], { kind: "smelt", station: "furnace" }),
-  recipe("iron_ingot", 1, [ingredient("raw_iron", 1)], { kind: "smelt", station: "furnace" })
+  recipe("iron_ingot", 1, [ingredient("raw_iron", 1)], { kind: "smelt", station: "furnace" }),
+  recipe("copper_ingot", 1, [ingredient("raw_copper", 1)], { kind: "smelt", station: "furnace" })
 ]);
 
 const RECIPE_BY_ITEM = new Map(EARLY_GAME_RECIPES.map(entry => [entry.item, entry]));

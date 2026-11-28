@@ -31,6 +31,10 @@ J Engine::recipes(std::string item,int requested,const J& inv){
   else if(item=="lapis_block")recipe({{"lapis_lazuli",9}});
   else if(item=="redstone"){table=false;out=9;recipe({{"redstone_block",1}});}
   else if(item=="lapis_lazuli"){table=false;out=9;recipe({{"lapis_block",1}});}
+  else if(item=="copper_helmet")recipe({{"copper_ingot",5}});
+  else if(item=="copper_chestplate")recipe({{"copper_ingot",8}});
+  else if(item=="copper_leggings")recipe({{"copper_ingot",7}});
+  else if(item=="copper_boots")recipe({{"copper_ingot",4}});
   else {
     std::string material,suffix;int units=0;for(auto tier:{"wooden","stone","iron","golden","diamond"})if(item.rfind(std::string(tier)+"_",0)==0){material=tier;suffix=item.substr(material.size()+1);break;}
     if(suffix=="pickaxe"||suffix=="axe")units=3;else if(suffix=="shovel")units=1;else if(suffix=="hoe"||suffix=="sword")units=2;else if(suffix=="helmet")units=5;else if(suffix=="chestplate")units=8;else if(suffix=="leggings")units=7;else if(suffix=="boots")units=4;

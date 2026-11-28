@@ -6,12 +6,16 @@ void Engine::recoverOreScaffold(){
   if(feet[0]!=base[0]||feet[2]!=base[2]||feet[1]<base[1]){scaffold["active"]=false;scaffold["status"]="left_column";save();return;}
   auto& layers=scaffold["layers"];
   while(!layers.empty()){
-    P q=point(layers.back()["pos"]);auto b=block(q,true);feet=point(status()["pos"]);
+    const auto layer=layers.back();
+    P q=point(layer["pos"]);auto b=block(q,true);auto current=status();feet=point(current["pos"]);
     if(air(b)){layers.erase(layers.end()-1);save();continue;}
-    if(name(b)!=layers.back().value("item",std::string())||feet!=add(q,{0,1,0})||!support(block(add(q,{0,-1,0}),true)))throw Failure("unsafe_navigation","矿物垫柱实际状态改变，保留记录并停止拆柱");
+    if(q[0]!=base[0]||q[2]!=base[2]||q[1]<base[1]||
+       name(b)!=layer.value("item",std::string())||feet!=add(q,{0,1,0})||
+       !current.value("on_ground",true)||!support(block(add(q,{0,-1,0}),true)))
+      throw Failure("unsafe_navigation","矿物垫柱实际状态改变，保留支撑并停止拆柱");
     api("dig",{{"pos",jp(q)},{"collect",false}});if(!air(block(q,true)))throw Failure("dig_not_applied","矿物垫柱未确认拆除");
     for(int settle=0;settle<12&&point(status()["pos"])!=q;settle++)api("control",{{"sneak",true},{"ms",100}});
-    if(point(status()["pos"])!=q)throw Failure("unsafe_navigation","矿物垫柱下降未落稳，保留进度");layers.erase(layers.end()-1);save();
+    if(point(status()["pos"])!=q||!stand(q))throw Failure("unsafe_navigation","矿物垫柱下降未落稳，保留进度");layers.erase(layers.end()-1);save();
   }
   scaffold["active"]=false;scaffold["status"]="recovered";save();
 }
@@ -58,8 +62,9 @@ void Engine::harvestOre(P ore){
       if(!std::set<std::string>{"out_of_reach","out_of_range","not_visible","no_line_of_sight","path_not_found","navigation_failed","unreachable","no_path","stalled","dig_unconfirmed"}.count(e.code))throw;
       if(air(block(ore,true))){recoverOreScaffold();break;}
       auto now=status();P feet=point(now["pos"]);bool repaired=false;
-      // First prefer a different already safe face, without excavation.
-      for(P d:dirs){P q=add(ore,d);q[1]=feet[1];if(tried.count(q)||distance(q,feet)>9||!stand(q))continue;tried.insert(q);
+      const bool onScaffold=state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false);
+      // Keep the standing column while opening a final sight line.
+      if(!onScaffold)for(P d:dirs){P q=add(ore,d);q[1]=feet[1];if(q==feet||tried.count(q)||distance(q,feet)>9||!stand(q))continue;tried.insert(q);
         try{rawMove(q);repaired=true;break;}catch(const Failure& nav){if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation"}.count(nav.code))throw;}
       }
       if(repaired)continue;
@@ -69,13 +74,28 @@ void Engine::harvestOre(P ore){
         // construction starts only from that verified standing column.
         for(P d:dirs){P base=add(ore,d);base[1]=feet[1];if(distance(base,feet)>9)continue;
           if(!stand(base))continue;
-          try{navigate(base,false);auto& scaffold=state["oreScaffold"];scaffold={{"active",true},{"dimension",dimension},{"base",jp(base)},{"ore",jp(ore)},{"layers",J::array()},{"status","ascending"}};save();
+          try{
+            std::vector<P> clearance;
+            for(int y=base[1]+2;y<=ore[1]+1;y++)clearance.push_back({base[0],y,base[2]});
+            observe(clearance,true);
+            for(P q:clearance){
+              const auto b=block(q);
+              if(!air(b)&&(!terrain(b)||important(b)||protectedAt(q)||falling(b)||!b.value("diggable",true)))
+                throw Failure("unsafe_excavation","抬高路径上方不适合安全开凿");
+            }
+            navigate(base,false);auto& scaffold=state["oreScaffold"];scaffold={{"active",true},{"dimension",dimension},{"base",jp(base)},{"ore",jp(ore)},{"layers",J::array()},{"status","ascending"}};save();
             while(point(status()["pos"])[1]<ore[1]){P current=point(status()["pos"]),above=add(current,{0,2,0});auto b=block(above,true);
               if(!air(b)){if(!terrain(b)||important(b)||protectedAt(above)||falling(b))throw Failure("unsafe_excavation","抬高路径上方不适合安全开凿");tool(false,name(b));dig(above,false,false,false);}
-              std::string material=filler();scaffold["layers"].push_back({{"pos",jp(current)},{"item",material}});save();pillar(1,material);
+              std::string material=filler();
+              scaffold["layers"].push_back({{"pos",jp(current)},{"item",material},{"confirmed",false}});save();
+              pillar(1,material);
+              scaffold["layers"].back()["confirmed"]=true;save();
             }
             repaired=true;progress("ore_vertical_access",{{"ore",jp(ore)},{"horizontalAligned",jp(base)},{"pos",status()["pos"]}});break;
-          }catch(const Failure& access){recoverOreScaffold();if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_excavation","missing_item","no_headroom","no_progress"}.count(access.code))throw;}
+          }catch(const Failure& access){
+            if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_excavation","missing_item","no_headroom","no_progress","place_failed","blocked_by_self","place_not_applied"}.count(access.code))throw;
+            recoverOreScaffold();
+          }
         }
         if(repaired)continue;
       }

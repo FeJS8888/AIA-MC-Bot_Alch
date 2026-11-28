@@ -1,26 +1,55 @@
 #include "engine.hpp"
 namespace mc {
+static double caveEntityDistance(const J& status,const J& entity){
+  if(!status.contains("pos")||!entity.contains("pos"))return entity.value("dist",999.0);
+  double sum=0;for(int i=0;i<3;i++)sum+=std::pow(status["pos"][i].get<double>()-entity["pos"][i].get<double>(),2);return std::sqrt(sum);
+}
+std::optional<P> Engine::trialChamberMarker(P feet){
+  std::vector<P> nearby{add(feet,{0,-1,0}),feet,add(feet,{0,1,0}),add(feet,{0,2,0})};
+  for(P d:dirs)for(int dy=-1;dy<=1;dy++)nearby.push_back(add(add(feet,d),{0,dy,0}));
+  observe(nearby);
+  for(P q:nearby){
+    const auto n=name(block(q));
+    if(n=="trial_spawner"||n=="vault"||n=="chiseled_tuff_bricks"||
+       n=="tuff_bricks"||n.rfind("tuff_brick_",0)==0||
+       ends(n,"copper_grate")||ends(n,"copper_bulb"))return q;
+  }
+  return std::nullopt;
+}
 void Engine::exploreMiningCave(P checkpoint,J& detour,std::string source){
   if(exploringCave)return;
   if(!detour.is_object())detour=J::object();
   if(!detour.value("active",false)){
-    bool opening=false;for(P d:dirs){P q=add(checkpoint,d);if(!recordedPassage(q)&&stand(q)){opening=true;break;}}
+    std::vector<P> probes{add(checkpoint,{0,2,0})};
+    for(P d:dirs)for(int dy=-2;dy<=2;dy++)probes.push_back(add(add(checkpoint,d),{0,dy,0}));
+    observe(probes,true);
+    bool opening=false;
+    for(P d:dirs)for(int dy:{0,1,-1}){
+      P q=add(add(checkpoint,d),{0,dy,0});
+      if(dy>0&&!passable(block(add(checkpoint,{0,2,0}))))continue;
+      if(!recordedPassage(q)&&stand(q))opening=true;
+    }
     if(!opening)return;
     std::string id=dimension+":"+jp(checkpoint).dump();
     for(auto it=state["caveSurveys"].begin();it!=state["caveSurveys"].end();++it){const auto& survey=it.value();if(survey.value("dimension",std::string())==dimension&&(survey.value("nodes",J::object()).contains(jp(checkpoint).dump())||survey.value("visitedCells",J::object()).contains(jp(checkpoint).dump()))){id=it.key();break;}}
     const auto old=state["caveSurveys"].value(id,J::object());if(old.value("status",std::string())=="surveyed_reachable_frontier")return;
     detour={{"active",true},{"caveId",id},{"checkpoint",jp(checkpoint)},{"source",source},{"at",wallms()}};save();
+    if(source.rfind("fishbone:",0)==0)progress("fishbone_paused_for_cave",{{"laneId",source.substr(9)},{"caveId",id},{"checkpoint",jp(checkpoint)}});
   }
   struct Restore{bool& flag;~Restore(){flag=false;}} restore{exploringCave};exploringCave=true;
   const P home=point(detour["checkpoint"]);const std::string caveId=detour["caveId"];
-  while(true){
+  while(!detour.value("surveyComplete",false)){
     progress("mining_cave_exploration",{{"source",source},{"caveId",caveId},{"checkpoint",jp(home)}});
     auto result=explore({{"mode","cave"},{"caveId",caveId},{"maxNodes",160}});detour["lastResult"]=result;save();
-    if(result.value("warning",false))throw Failure(result.value("code",std::string("resource_unavailable")),"矿洞探索需补给，保留施工及矿洞进度",result);
-    if(result.value("stopReason",std::string())!="node_batch_complete")break;
+    if(result.value("warning",false))throw Failure(result.value("code",std::string("resource_unavailable")),"矿洞探索暂时中断，已保存探索和施工断点",result);
+    const auto reason=result.value("stopReason",std::string());
+    if(reason=="node_batch_complete")continue;
+    if(reason!="surveyed_reachable_frontier")throw Failure("cave_survey_paused","矿洞尚未探索完，已保留矿洞与原施工断点",result);
+    detour["surveyComplete"]=true;save();
   }
   restoreMiningPosition(home);detour["active"]=false;detour["returnedAt"]=wallms();save();
   progress("mining_cave_returned",{{"source",source},{"caveId",caveId},{"checkpoint",jp(home)}});
+  if(source.rfind("fishbone:",0)==0)progress("fishbone_resumed_after_cave",{{"laneId",source.substr(9)},{"caveId",caveId},{"checkpoint",jp(home)}});
 }
 J Engine::explore(const J& p){
   auto s=status();P feet=point(s["pos"]);const bool cave=p.value("mode",std::string("cave"))=="cave";int surfaceY=std::clamp(p.value("surfaceY",64),48,160);
@@ -72,9 +101,13 @@ J Engine::explore(const J& p){
   // surface run back into the mine.
   if(!cave&&surveys.contains(id)&&surveys[id].value("entry",jp(feet))[1].get<int>()<surfaceY-4)id+=":surface";
   // Reuse a connected, physically reached node even if the caller renamed it.
-  for(auto it=surveys.begin();it!=surveys.end();++it)if(it.value().value("dimension",std::string())==dimension&&(cave||point(it.value().value("entry",jp(feet)))[1]>=surfaceY-4)&&it.value().value("nodes",J::object()).contains(jp(feet).dump())){id=it.key();break;}
+  if(!exploringCave)for(auto it=surveys.begin();it!=surveys.end();++it)if(it.value().value("dimension",std::string())==dimension&&(cave||point(it.value().value("entry",jp(feet)))[1]>=surfaceY-4)&&it.value().value("nodes",J::object()).contains(jp(feet).dump())){id=it.key();break;}
   auto& survey=surveys[id];if(!survey.is_object())survey={{"entry",jp(feet)},{"dimension",dimension},{"nodes",J::object()},{"visitedCells",J::object()},{"stack",J::array()},{"runs",J::array()},{"status","partial"}};
   auto& nodes=survey["nodes"];auto& visited=survey["visitedCells"];auto& stack=survey["stack"];
+  if(exploringCave&&!stack.empty()&&feet!=point(stack.back())){
+    navigate(point(stack.back()),false);
+    feet=point(status()["pos"]);
+  }
   if(stack.empty()||point(stack.back())!=feet)stack.push_back(jp(feet));
   if(!nodes.contains(jp(feet).dump()))nodes[jp(feet).dump()]={{"pos",jp(feet)},{"state","frontier"}};
   const int maxNodes=std::clamp(p.value("maxNodes",160),1,512);J goals=p.value("targets",J::array());
@@ -83,11 +116,37 @@ J Engine::explore(const J& p){
   auto targetsMet=[&](const J& inv,const J& status){if(goals.empty()&&!p.contains("minXpLevel"))return false;for(auto g:goals)if(count(inv,g["item"])<g.value("count",1))return false;return status.value("xp_level",0)>=p.value("minXpLevel",0);};
   auto roomFor=[&](const J& inv,const std::string& item){if(inv.value("empty_slots",36)>0)return true;for(const auto& stack:inv.value("items",J::array()))if(name(stack)==item&&stack.value("count",64)<64)return true;return false;};
   auto recoverable=[](const Failure& e){return std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation","unsafe_excavation","falling_block_risk","insufficient_tool_tier","out_of_reach","out_of_range","no_progress"}.count(e.code)>0;};
+  std::set<int> engagedHere;
   while(added<maxNodes){
     s=status();feet=point(s["pos"]);auto inv=prepareInventory();
     if(targetsMet(inv,s)){reason="target_reached";break;}
     if(inv.value("empty_slots",36)<=0){bool capacity=false;for(auto g:goals)if(count(inv,g["item"])<g.value("count",1)&&roomFor(inv,g["item"]))capacity=true;if(cave)for(auto item:{"diamond","raw_iron","raw_gold","lapis_lazuli","redstone","coal"})if(roomFor(inv,item))capacity=true;if(!capacity){reason="inventory_full";break;}}
-    if(cave){sweepVisibleOres(feet);illuminate(feet);}
+    bool cautiousAdvance=false;
+    if(cave&&!trialChamberMarker(feet)){
+      const auto nearby=s.value("nearest_hostile",J());
+      if(nearby.is_object()&&nearby.value("dist",999.0)<=12.0){
+        const auto visible=api("getEntities",{{"radius",12},{"types",J::array({"hostile"})}}).value("entities",J::array());
+        J target;double nearest=999.0;
+        for(const auto& entity:visible){
+          if(!entity.contains("pos")||!entity.value("visible",true)||!entity.value("line_of_sight",true))continue;
+          const double d=caveEntityDistance(s,entity);if(d<nearest){nearest=d;target=entity;}
+        }
+        cautiousAdvance=!target.is_null();
+        if(cautiousAdvance&&nearest<=3.6&&std::abs(point(target["pos"])[1]-feet[1])<=1){
+          const int targetId=target.value("id",-1);
+          if(targetId<0||!engagedHere.insert(targetId).second){
+            reason="cave_threat_blocked";break;
+          }
+          progress("cave_enemy_engagement",{{"id",target.value("id",-1)},{"name",name(target)},{"distance",nearest},{"remainingNearby",visible.size()}});
+          combat({{"entity_id",targetId}});
+          continue;
+        }
+        if(cautiousAdvance)progress("cave_cautious_advance",{{"nearestHostile",name(target)},{"distance",nearest},{"maxStep",1}});
+      }
+      if(!cautiousAdvance)sweepVisibleOres(feet);
+      feet=point(status()["pos"]);
+      illuminate(feet);
+    }
     const auto nodeKey=jp(feet).dump();auto& node=nodes[nodeKey];if(!node.is_object())node={{"pos",jp(feet)},{"state","frontier"}};
     visited[nodeKey]=wallms();survey["lastPos"]=jp(feet);survey["updatedAt"]=wallms();save();
     if(!cave){
@@ -115,10 +174,22 @@ J Engine::explore(const J& p){
     // Scan each ray in order, choosing a 6–9 block destination where possible.
     // Every traversed cell is checked; no blind long-range A* or cliff drops.
     J candidates=J::array();std::vector<P> observations;
-    for(P d:dirs)for(int r=1;r<=8;r++)for(int lateral=-1;lateral<=1;lateral++)for(int y=-2;y<=2;y++)observations.push_back(add(feet,{d[0]*r+d[2]*lateral,y,d[2]*r+d[0]*lateral}));
+    const int maxAdvance=cautiousAdvance?1:8;
+    for(P d:dirs)for(int r=1;r<=maxAdvance+(cave?1:0);r++)for(int lateral=-1;lateral<=1;lateral++)for(int y=-2;y<=(cave?3:2);y++)observations.push_back(add(feet,{d[0]*r+d[2]*lateral,y,d[2]*r+d[0]*lateral}));
     observe(observations,true);
     for(P d:dirs){P last=feet;J trail=J::array();bool fresh=false;
-      for(int r=1;r<=8;r++){bool reached=false;for(int dy:{0,1,-1}){P q{feet[0]+d[0]*r,last[1]+dy,feet[2]+d[2]*r};if(std::abs(q[1]-feet[1])>1||(!cave&&q[1]<surfaceY-4)||!stand(q))continue;
+      for(int r=1;r<=maxAdvance;r++){bool reached=false;for(int dy:{0,1,-1}){P q{feet[0]+d[0]*r,last[1]+dy,feet[2]+d[2]*r};if(std::abs(q[1]-feet[1])>1||(!cave&&q[1]<surfaceY-4)||!stand(q))continue;
+          if(cave){
+            const auto marker=trialChamberMarker(q);
+            if(marker){
+              const auto key=jp(q).dump();
+              if(!survey["avoidedEntrances"].contains(key)){
+                survey["avoidedEntrances"][key]={{"pos",jp(q)},{"marker",jp(*marker)},{"block",name(block(*marker))}};
+                progress("cave_trial_chamber_avoided",survey["avoidedEntrances"][key]);
+              }
+              break;
+            }
+          }
           // Adjacent liquid alone does not invalidate a dry walking cell.
           // stand(q) checks our actual body and support, not a buffer radius.
           last=q;trail.push_back(jp(q));fresh=fresh||!visited.contains(jp(q).dump());reached=true;break;}
@@ -126,6 +197,7 @@ J Engine::explore(const J& p){
       }
       if(last!=feet&&fresh&&!node.value("rejected",J::object()).contains(jp(last).dump()))candidates.push_back({{"pos",jp(last)},{"cells",trail}});
     }
+    if(cautiousAdvance&&candidates.empty()){reason="cave_threat_blocked";break;}
     if(!cave){
       auto focus=[&](P q){double score=1e6;for(const auto& r:survey.value("resourceTargets",J::object()))if(r.value("status",std::string())=="deferred"||r.value("status",std::string())=="pending"){P target=point(r["target"]);if(distance(target,feet)<=24&&std::abs(target[1]-feet[1])<=3)score=std::min(score,distance(q,target));}return score;};
       std::stable_sort(candidates.begin(),candidates.end(),[&](const J&a,const J&b){return focus(point(a["pos"]))<focus(point(b["pos"]));});
@@ -143,24 +215,33 @@ J Engine::explore(const J& p){
       catch(const Failure& e){if(!recoverable(e))throw;node["rejected"][jp(q).dump()]={{"code",e.code},{"at",wallms()}};P actual=point(status()["pos"]);if(actual!=feet){stack.push_back(jp(actual));added++;moved=true;progress("survey_partial_move",{{"from",jp(feet)},{"reached",jp(actual)},{"code",e.code}});}save();if(moved)break;}
     }
     if(!moved){
+      if(cautiousAdvance){reason="cave_threat_blocked";break;}
       node["state"]="surveyed_local";save();
       if(stack.size()<=1){reason="surveyed_reachable_frontier";survey["status"]="surveyed_reachable_frontier";break;}
       // Old revisions could record plants as a one-block-high floor, and
       // mobs can change route geometry. Retire only that failed DFS edge;
       // keep the survey and try the next reachable ancestor locally.
+      const auto originalStack=cave?stack:J();
       stack.erase(stack.end()-1);bool returned=false;
       while(!stack.empty()){
         P parent=point(stack.back());
         try{if(!stand(parent))throw Failure("unsafe_navigation","历史探索落点已经失效");navigate(parent,false);returned=true;break;}
         catch(const Failure& e){if(!recoverable(e))throw;node["blockedReturns"][jp(parent).dump()]={{"code",e.code},{"at",wallms()}};progress("survey_backtrack_repaired",{{"surveyId",id},{"skipped",jp(parent)},{"code",e.code}});P actual=point(status()["pos"]);stack.erase(stack.end()-1);if(actual!=feet){stack.push_back(jp(actual));returned=true;break;}}
       }
-      if(!returned){stack.push_back(jp(point(status()["pos"])));reason="surveyed_reachable_frontier";survey["status"]=reason;save();break;}save();
+      if(!returned){
+        if(cave)stack=originalStack;
+        else stack.push_back(jp(point(status()["pos"])));
+        reason=cave?"cave_return_blocked":"surveyed_reachable_frontier";
+        if(!cave)survey["status"]=reason;
+        save();break;
+      }save();
     }
     progress(cave?"explore_cave":"gather_resources",{{"surveyId",id},{"nodesVisited",visited.size()},{"newNodes",added},{"mined",mined},{"pos",status()["pos"]},{"frontier",candidates.size()},{"status","partial"}});
   }
   auto final=inventory();J gained=J::object();for(auto item:{"diamond","obsidian","raw_iron","lapis_lazuli","redstone","sugar_cane","leather"})gained[item]=count(final,item)-count(initial,item);
   J run={{"startedAt",started},{"endedAt",wallms()},{"durationMs",wallms()-started},{"gained",gained},{"newNodes",added},{"stopReason",reason}};
   survey["runs"].push_back(run);if(survey["runs"].size()>32)survey["runs"].erase(survey["runs"].begin());survey["lastPos"]=status()["pos"];survey["updatedAt"]=wallms();save();
-  return {{"surveyId",id},{"stopReason",reason},{"status",survey.value("status",std::string("partial"))},{"gained",gained},{"nodesVisited",visited.size()},{"durationMs",wallms()-started},{"warning",reason=="inventory_full"},{"code",reason=="inventory_full"?"inventory_full":""}};
+  const bool paused=reason=="inventory_full"||reason=="cave_threat_blocked"||reason=="cave_return_blocked";
+  return {{"surveyId",id},{"stopReason",reason},{"status",survey.value("status",std::string("partial"))},{"gained",gained},{"nodesVisited",visited.size()},{"durationMs",wallms()-started},{"warning",paused},{"code",paused?reason:""}};
 }
 }

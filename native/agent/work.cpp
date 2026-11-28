@@ -134,11 +134,19 @@ J Engine::gather(const J& p,bool wood){
   progress("finished",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"remainingMs",0}});return {{"currentCount",current},{"targetCount",target},{"mined",mined}};
 }
 J Engine::fishbone(const J& p){
-  const bool canExploreCaves=hasIronArmor(inventory());
+  auto initialStatus=status(false);
+  const bool canExploreCaves=hasCaveArmor(inventory());
   const bool avoidCaves=p.value("avoidCaves",false)&&!canExploreCaves;
   const std::set<std::string> allowedStops={"lane_complete","danger","no_tool","inventory_full"};std::set<std::string> stopWhen={"lane_complete","danger","no_tool","inventory_full"};
   if(p.contains("stopWhen")){if(!p["stopWhen"].is_array()||p["stopWhen"].empty())throw Failure("bad_args","stopWhen 必须是非空退出条件数组");stopWhen.clear();for(const auto& x:p["stopWhen"]){if(!x.is_string()||!allowedStops.count(x.get<std::string>()))throw Failure("bad_args","鱼骨退出条件只支持 lane_complete/danger/no_tool/inventory_full");stopWhen.insert(x.get<std::string>());}stopWhen.insert("danger");stopWhen.insert("no_tool");stopWhen.insert("inventory_full");}
-  auto initialStatus=status(false);P origin=point(initialStatus["pos"]),v{};std::string lane=p.value("laneId",p.value("anchor",std::string("1"))),label="fishbone:"+lane;int length=std::clamp(p.value("length",512),1,512),branch=std::clamp(p.value("branchLength",8),1,32),every=std::clamp(p.value("branchEvery",3),2,10),startDug=blocksDug,done=0;std::string stopReason;
+  P origin=point(initialStatus["pos"]),v{};std::string lane=p.value("laneId",p.value("anchor",std::string("1"))),label="fishbone:"+lane;int length=std::clamp(p.value("length",512),1,512),branch=std::clamp(p.value("branchLength",8),1,32),every=std::clamp(p.value("branchEvery",3),2,10),startDug=blocksDug,done=0;std::string stopReason;
+  for(auto it=state["fishboneRoutes"].begin();it!=state["fishboneRoutes"].end();++it){
+    const auto& route=it.value();
+    if(!route.is_object()||route.value("dimension",dimension)!=dimension)continue;
+    const auto detour=route.value("caveDetour",J());
+    if(!detour.is_object()||!detour.value("active",false))continue;
+    label=it.key();lane=route.value("laneId",label.substr(9));break;
+  }
   bool diamondSession=false;
   if(!stateFile.empty()){std::ifstream in(std::filesystem::path(stateFile).parent_path()/"debug-session.json");if(in.good())try{J session;in>>session;diamondSession=session.value("active",false)&&session.value("deadline",0LL)>wallms()&&session.value("goal",std::string())=="tactical-then-diamond-armor-portal";}catch(const J::exception&){} }
   auto armorMaterialsReady=[&](const J& inv){
@@ -164,7 +172,9 @@ J Engine::fishbone(const J& p){
   // Before any lane cell has been excavated, its origin is provisional.
   // A caller moving to a new rock face must not get dragged back to an old
   // zero-progress cave-edge checkpoint. Committed lanes never move or turn.
-  if(!terminated()&&(!same||(saved.value("mainStep",0)==0&&!saved.value("mainFinished",false)&&saved.value("branches",J::array()).empty()))){
+  const auto previousDetour=same?saved.value("caveDetour",J()):J();
+  const bool resumingCave=previousDetour.is_object()&&previousDetour.value("active",false);
+  if(!resumingCave&&!terminated()&&(!same||(saved.value("mainStep",0)==0&&!saved.value("mainFinished",false)&&saved.value("branches",J::array()).empty()))){
     auto entryWorks=[&](P start,P d){
       P next=add(start,d);observe({add(next,{0,-1,0}),next,add(next,{0,1,0})},true);
       if(!support(block(add(next,{0,-1,0})))||protectedAt(next)||protectedAt(add(next,{0,1,0})))return false;
@@ -188,17 +198,25 @@ J Engine::fishbone(const J& p){
   length=std::clamp(saved.value("length",length),1,512);branch=std::clamp(saved.value("branchLength",branch),1,32);every=std::clamp(saved.value("branchEvery",every),2,10);
   auto completedWork=[&](){int n=mainStep;for(const auto& b:saved.value("branches",J::array()))if(b.contains("hub")&&b.contains("end"))n+=std::min(branch,int(std::lround(distance(point(b["hub"]),point(b["end"])))));return n;};
   const int initialWork=completedWork();
-  auto localBoundary=[&](const Failure& e){return std::set<std::string>{"open_space_ahead","unsafe_excavation","falling_block_risk","unsafe_navigation","protected_workarea"}.count(e.code)>0;};
+  auto localBoundary=[&](const Failure& e){return std::set<std::string>{"open_space_ahead","unsafe_excavation","falling_block_risk","unsafe_navigation","protected_workarea","trial_chamber_boundary"}.count(e.code)>0;};
+  const auto continueLane=[&](P next){
+    if(const auto marker=trialChamberMarker(next))
+      throw Failure("trial_chamber_boundary","鱼骨矿道绕开试炼大厅",{{"pos",jp(next)},{"marker",jp(*marker)},{"block",name(block(*marker))}});
+    corridor(next,"",!avoidCaves,false);
+  };
   auto timedProgress=[&](std::string phase,J fields){int mainLength=saved.value("mainFinished",false)?mainStep:length;fields["workCompleted"]=std::max(0,completedWork()-initialWork);fields["workTotal"]=std::max(0,mainLength+2*(mainLength/every)*branch-initialWork);progress(phase,fields);};
   timedProgress("fishbone_layout",{{"laneId",lane},{"origin",jp(origin)},{"end",jp(mainEnd)}});
   auto exploreDetour=[&](P checkpoint){
-    if(!canExploreCaves)return;
-    exploreMiningCave(checkpoint,saved["caveDetour"],"fishbone:"+lane);
+    auto& detour=saved["caveDetour"];
+    if(canExploreCaves||(detour.is_object()&&detour.value("active",false)))
+      exploreMiningCave(checkpoint,detour,"fishbone:"+lane);
   };
-  if(saved.contains("caveDetour")&&saved["caveDetour"].is_object()&&saved["caveDetour"].value("active",false))exploreDetour(point(saved["caveDetour"]["checkpoint"]));
+  if(resumingCave&&needsMore())exploreDetour(point(previousDetour["checkpoint"]));
   bool swept=false;P lastSweep{};int sweptAt=-1;
   auto sweepNearby=[&](P returnTo){
     if((swept&&lastSweep==returnTo&&sweptAt==blocksDug)||terminated())return;
+    if(point(status(false)["pos"])!=returnTo)restoreMiningPosition(returnTo);
+    exploreDetour(returnTo);
     std::set<P> rejected, failed;
     const auto sweepStarted=clockms();
     int attempts=0;
@@ -259,7 +277,7 @@ J Engine::fishbone(const J& p){
   const int stretchEnd=resumeBranches?mainStep:std::min(length,((mainStep/32)+1)*32);
   for(int i=mainStep+1;!saved.value("mainFinished",false)&&i<=stretchEnd&&needsMore();i++){
     P hub=add(origin,{v[0]*i,0,v[2]*i});if(point(status(false)["pos"])!=mainEnd)navigate(mainEnd);sweepNearby(mainEnd);if(!needsMore())break;
-    try{corridor(hub,"",!avoidCaves,false);}catch(const Failure&e){
+    try{continueLane(hub);}catch(const Failure&e){
       if(localBoundary(e)){
         saved["mainFinished"]=true;saved["mainBlocked"]={{"code",e.code},{"pos",jp(hub)},{"details",e.details},{"at",wallms()}};saved["phase"]="branches";save();
         restoreMiningPosition(mainEnd);
@@ -283,7 +301,7 @@ J Engine::fishbone(const J& p){
           if(point(status(false)["pos"])!=branchEnd)navigate(branchEnd);
           for(int step=branchStep+1;step<=branch&&needsMore();step++){
             sweepNearby(branchEnd);if(!needsMore())break;P next=add(hub,{side[0]*step*sign,0,side[2]*step*sign});
-            try{corridor(next,"",!avoidCaves,false);}catch(const Failure&e){
+            try{continueLane(next);}catch(const Failure&e){
               if(localBoundary(e)){
                 (*record)["complete"]=true;(*record)["blocked"]={{"code",e.code},{"pos",jp(next)},{"details",e.details},{"at",wallms()}};save();
                 restoreMiningPosition(branchEnd);
@@ -324,7 +342,7 @@ J Engine::run(std::string job,const J& p){
   if(job=="move_to"||job=="route_navigate"||job=="navigation_recover"){J q=p;if(!q.contains("target")&&!q.contains("to")){if(q.contains("pos"))q["target"]=q["pos"];else q["target"]=J::array({q.at("x"),q.at("y"),q.at("z")});}if(job=="navigation_recover")q["construct"]=true;return route(q);}
   if(job=="staircase_up"||job=="staircase_down"){
     bool up=job=="staircase_up";int steps=p.value("steps",8);P v=direction(p);
-    const bool allowOpen=p.value("allowOpenSpace",true)||hasIronArmor(inventory());
+    const bool allowOpen=p.value("allowOpenSpace",true)||hasCaveArmor(inventory());
     staircase(up,steps,v,p.value("material",std::string()),allowOpen,up?0:std::clamp(p.value("ironTarget",0),0,3));return {{"pos",status()["pos"]},{"direct",false}};
   }
   if(job=="bridge_to"){bridge(point(p.at("target")),p.value("material",std::string()));return {{"pos",status()["pos"]}};}
