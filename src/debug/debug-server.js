@@ -54,7 +54,7 @@ export class DebugServer {
           try { return this.json(res, 200, await this.onRestart()); }
           catch (error) { return this.json(res, 500, { ok: false, error: error.message }); }
         }
-        if (req.method === "POST" && url.pathname === "/api/runtime/reset") {
+        if (req.method === "POST" && ["/api/runtime/reset", "/api/runtime/regression"].includes(url.pathname)) {
           const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host || "");
           if (!localHost || !this.isLocal(req.socket.remoteAddress)) return this.json(res, 403, { ok: false, error: "请在本机重置 Bot" });
           if (!this.onBotReset) return this.json(res, 503, { ok: false, error: "当前服务未启用 Bot 重置" });

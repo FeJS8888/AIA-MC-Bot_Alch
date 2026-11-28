@@ -93,8 +93,11 @@ $("#reset-retest").addEventListener("click", async () => {
   $("#regression-status").textContent = "正在重置当前 Bot 并重新登录…";
   try {
     const response = await fetch("/api/runtime/reset", { method: "POST" });
-    const body = await response.json();
-    if (!response.ok || !body.ok) throw new Error(body.error || "无法重置当前 Bot");
+    const text = await response.text();
+    let body;
+    try { body = JSON.parse(text); }
+    catch { throw new Error(`调试服务拒绝了重置请求（HTTP ${response.status}）。请重启调试服务后重试。`); }
+    if (!response.ok || !body.ok) throw new Error(body.error || `无法重置当前 Bot（HTTP ${response.status}）`);
     $("#regression-status").textContent = `${body.player} 已在原服务器重新开局`;
   } catch (error) {
     $("#regression-status").textContent = error.message;

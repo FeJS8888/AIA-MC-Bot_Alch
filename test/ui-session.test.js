@@ -13,7 +13,7 @@ async function ui() {
     requests.push({ url, options });
     if (url === "/api/runtime/session") return { ok: true, json: async () => ({ ok: true }) };
     if (url === "/api/runtime/reset") {
-      return { ok: true, json: async () => ({ ok: true, player: "Alch" }) };
+      return { ok: true, text: async () => JSON.stringify({ ok: true, player: "Alch" }), json: async () => ({ ok: true, player: "Alch" }) };
     }
     return { ok: false };
   }, setInterval() {}, Date });
