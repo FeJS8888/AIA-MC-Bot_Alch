@@ -151,8 +151,27 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     if(n==0){scan(feet,harvested);feet=point(status()["pos"]);}
     const int dugBeforeStep=blocksDug;
     P next=add(feet,{v[0],up?1:-1,v[2]});P ground=add(next,{0,-1,0});
-    if(const auto marker=trialChamberMarker(next))
-      throw Failure("trial_chamber_boundary","阶梯绕开试炼大厅，需调整方向",{{"pos",jp(next)},{"marker",jp(*marker)}});
+    if(const auto marker=trialChamberMarker(next)){
+      bool rerouted=false;
+      for(P heading:{P{-v[2],0,v[0]},P{v[2],0,-v[0]},P{-v[0],0,-v[2]}}){
+        const P candidate=add(feet,{heading[0],up?1:-1,heading[2]});
+        const P floor=add(candidate,{0,-1,0});
+        if(trialChamberMarker(candidate)||!support(block(floor)))continue;
+        bool clear=true;
+        for(int y=0;y<=2;y++){
+          const P cell=add(candidate,{0,y,0});
+          const auto b=block(cell);
+          if(!passable(b)&&(!terrain(b)||important(b)||protectedAt(cell)||!b.value("diggable",true))){
+            clear=false;break;
+          }
+        }
+        if(!clear)continue;
+        v=heading;next=candidate;ground=floor;start=feet;rerouted=true;
+        progress("staircase_trial_chamber_avoided",{{"marker",jp(*marker)},{"direction",jp(v)},{"target",jp(next)}});
+        break;
+      }
+      if(!rerouted)throw Failure("trial_chamber_boundary","临近试炼大厅，当前落点没有可用的替代阶梯方向",{{"pos",jp(next)},{"marker",jp(*marker)}});
+    }
     if(up&&material.empty()&&!support(block(ground,true))){
       const std::array<P,4> candidates={v,P{-v[2],0,v[0]},P{v[2],0,-v[0]},P{-v[0],0,-v[2]}};
       bool foundNaturalStep=false;
@@ -160,7 +179,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
         P candidate=add(feet,{heading[0],1,heading[2]}),candidateGround=add(candidate,{0,-1,0});
         std::vector<P> candidateClear={add(feet,{0,2,0}),candidate,add(candidate,{0,1,0}),add(candidate,{0,2,0})};
         std::vector<P> candidateChecks=candidateClear;candidateChecks.push_back(candidateGround);observe(candidateChecks,true);
-        if(!support(block(candidateGround)))continue;
+        if(!support(block(candidateGround))||trialChamberMarker(candidate))continue;
         bool safe=true;
         for(P cell:candidateClear){
           auto obstacle=block(cell);
@@ -185,7 +204,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
           P candidate=add(feet,{heading[0],-1,heading[2]}),candidateGround=add(candidate,{0,-1,0});
           std::vector<P> candidateClear={add(feet,{0,2,0}),add(candidate,{0,2,0}),add(candidate,{0,1,0}),candidate};
           std::vector<P> candidateChecks=candidateClear;candidateChecks.push_back(candidateGround);observe(candidateChecks,true);
-          if(!support(block(candidateGround)))continue;bool safe=true;
+          if(!support(block(candidateGround))||trialChamberMarker(candidate))continue;bool safe=true;
           for(P cell:candidateClear){auto obstacle=block(cell);if(air(obstacle))continue;auto obstacleName=name(obstacle);if(important(obstacle)||liquid(obstacle)||!terrain(obstacle)||!obstacle.value("diggable",true)||protectedAt(cell)||ends(obstacleName,"_ore")||obstacleName=="obsidian"){safe=false;break;}}
           if(!safe)continue;v=heading;next=candidate;ground=candidateGround;clear=std::move(candidateClear);rerouted=true;
           progress("staircase_down_turn",{{"direction",jp(v)},{"pos",jp(feet)},{"message","前方矿物缺少合适镐，沿有支撑的邻近方位继续下行"}});
@@ -202,7 +221,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     if(existing){
       int leg=1;std::vector<P> ahead;
       for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});for(int y=-1;y<=2;y++)ahead.push_back(add(q,{0,y,0}));}observe(ahead,true);
-      for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});if(!stand(q)||!air(block(add(q,{0,2,0}))))break;leg=i;}
+      for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});if(!stand(q)||!air(block(add(q,{0,2,0})))||trialChamberMarker(q))break;leg=i;}
       next=add(feet,{v[0]*leg,(up?1:-1)*leg,v[2]*leg});feet=walkStep(next,feet);n+=leg-1;
     }else{
     for(P p:clear){

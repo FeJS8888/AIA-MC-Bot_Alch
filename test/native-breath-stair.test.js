@@ -159,6 +159,20 @@ test('cave interruption preserves the fishbone checkpoint across jobs and avoids
   });
 });
 
+test('a descent aimed at a trial chamber takes an adjacent natural staircase',async()=>{
+  const world=miningWorld(([x,y,z])=>{
+    if(x===1&&z===0&&y===63)return 'tuff_bricks';
+    return x===0&&z===0&&y>=64?'air':'stone';
+  });
+  await scenario(world.api,async bridge=>{
+    const phases=[];
+    await bridge.run('staircase_down',{direction:'x',steps:1},{onProgress:event=>phases.push(event.phase)}).promise;
+    assert.ok(phases.includes('staircase_trial_chamber_avoided'));
+    assert.deepEqual(world.pos,[.5,63,1.5]);
+    assert.ok(world.digs.every(([x])=>x===0));
+  });
+});
+
 test('surface gathering performs its own access climb before looking for cane',async()=>{
   const world=miningWorld(([x,y,z])=>(x===0&&z===0&&y>=64)||(x===2&&z===0&&y>=66)?'air':'stone');
   let caneScans=0;const request=world.api.request;
