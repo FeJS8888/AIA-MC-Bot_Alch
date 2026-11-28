@@ -173,6 +173,37 @@ test('a descent aimed at a trial chamber takes an adjacent natural staircase',as
   });
 });
 
+test('descent bypasses a loose roof on foot and keeps the requested step count', async () => {
+  const world = miningWorld(([x, y, z]) => {
+    if (x === 0 && z === 0 && y >= 67 && y <= 69) return 'gravel';
+    if (x === 0 && (z === 0 || z === 1) && (y === 64 || y === 65)) return 'air';
+    return 'stone';
+  });
+  await scenario(world.api, async bridge => {
+    const progress = [];
+    await bridge.run('staircase_down', {direction: 'x', steps: 2}, {
+      onProgress: event => progress.push(event),
+    }).promise;
+    assert.ok(progress.some(event => event.phase === 'staircase_loose_roof_bypassed'));
+    assert.deepEqual(world.moves, [[.5, 64, 1.5], [1.5, 63, 1.5], [2.5, 62, 1.5]]);
+    assert.ok(!world.digs.some(([x, y, z]) => x === 0 && z === 0 && y >= 66));
+  });
+});
+
+test('descent preserves the loose roof when every adjacent landing is blocked', async () => {
+  const world = miningWorld(([x, y, z]) => {
+    if (x === 0 && z === 0 && y >= 67 && y <= 69) return 'gravel';
+    if (x === 0 && z === 0 && (y === 64 || y === 65)) return 'air';
+    return 'stone';
+  });
+  await scenario(world.api, async bridge => {
+    await assert.rejects(bridge.run('staircase_down', {direction: 'x', steps: 1}).promise,
+      error => error.code === 'falling_block_risk');
+    assert.deepEqual(world.moves, []);
+    assert.deepEqual(world.digs, []);
+  });
+});
+
 test('surface gathering performs its own access climb before looking for cane',async()=>{
   const world=miningWorld(([x,y,z])=>(x===0&&z===0&&y>=64)||(x===2&&z===0&&y>=66)?'air':'stone');
   let caneScans=0;const request=world.api.request;

@@ -145,10 +145,61 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
       return arrived;
     }
   };
+  const auto bypassLooseRoof=[&](){
+    const P left={-v[2],0,v[0]},right={v[2],0,-v[0]},back={-v[0],0,-v[2]};
+    for(P side:{left,right,v,back}){
+      const P landing=add(feet,side),roof=add(landing,{0,2,0});
+      observe({add(landing,{0,-1,0}),landing,add(landing,{0,1,0}),roof},true);
+      if(!stand(landing)||trialChamberMarker(landing))continue;
+      for(P heading:{v,left,right,back}){
+        const P target=add(landing,{heading[0],-1,heading[2]});
+        if(add(target,{0,1,0})==feet)continue;
+        const P floor=add(target,{0,-1,0});
+        const std::array<P,4> cuts={roof,add(target,{0,2,0}),add(target,{0,1,0}),target};
+        std::vector<P> probes{floor};
+        for(P cut:cuts){
+          probes.push_back(cut);
+          probes.push_back(add(cut,{0,1,0}));
+          for(P offset:dirs)probes.push_back(add(cut,offset));
+        }
+        observe(probes);
+        if(!support(block(floor))||trialChamberMarker(target))continue;
+        bool needsDig=false;
+        bool safe=true;
+        for(P cut:cuts){
+          const auto obstacle=block(cut);
+          if(passable(obstacle))continue;
+          needsDig=true;
+          const auto above=block(add(cut,{0,1,0}));
+          if(!terrain(obstacle)||important(obstacle)||protectedAt(cut)||!obstacle.value("diggable",true)||
+             name(above).empty()||name(above)=="void_air"||liquid(above)||falling(above)){
+            safe=false;break;
+          }
+          for(P offset:dirs){
+            const auto neighbor=block(add(cut,offset));
+            if(name(neighbor).empty()||liquid(neighbor)){safe=false;break;}
+          }
+          if(!safe)break;
+        }
+        if(!safe||(needsDig&&!allowOpenSpace&&exposedAhead(target,heading)))continue;
+        const P previous=feet;
+        try{feet=rawMove(landing,true);}
+        catch(const Failure& e){
+          if((e.code!="path_not_found"&&e.code!="navigation_failed")||point(status()["pos"])!=previous)throw;
+          break;
+        }
+        v=heading;start=feet;
+        progress("staircase_loose_roof_bypassed",{{"from",jp(previous)},{"pos",jp(feet)},{"target",jp(target)}});
+        return true;
+      }
+    }
+    return false;
+  };
   if(caveMode)exploreMiningCave(feet,state["constructionCaveDetour"],up?"staircase_up":"staircase_down");
-  for(int n=0;n<steps;n++){
-    std::vector<P> harvested;
-    if(n==0){scan(feet,harvested);feet=point(status()["pos"]);}
+  std::vector<P> harvested;
+  bool bypassedRoof=false;
+  for(int n=0;n<steps;){
+    if(n==0&&!bypassedRoof){scan(feet,harvested);feet=point(status()["pos"]);}
     const int dugBeforeStep=blocksDug;
     P next=add(feet,{v[0],up?1:-1,v[2]});P ground=add(next,{0,-1,0});
     if(const auto marker=trialChamberMarker(next)){
@@ -236,14 +287,22 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     }
     // Ordinary rubble is picked up while walking the new stair. API collect
     // performs its own pathfinding and can leave this step before it is ready.
-    for(P p:clear){
-      const auto obstacle=block(p);
-      if(passable(obstacle))continue;
-      tool(ends(name(obstacle),"_log"),name(obstacle));
-      dig(p,false,false,false);
+    try{
+      for(P p:clear){
+        const auto obstacle=block(p);
+        if(passable(obstacle))continue;
+        tool(ends(name(obstacle),"_log"),name(obstacle));
+        dig(p,false,false,false);
+      }
+    }catch(const Failure& e){
+      if(up||bypassedRoof||e.code!="falling_block_risk"||
+         e.details.value("pos",J())!=jp(add(feet,{0,2,0}))||!bypassLooseRoof())throw;
+      bypassedRoof=true;
+      continue;
     }
     feet=walkStep(next,feet);
     }
+    bypassedRoof=false;
     // Fresh cuts expose veins that were absent from the pre-cut scan. The
     // shared sweep repeatedly scans, repairs line of sight, and returns here.
     if(blocksDug>dugBeforeStep||n+1-lastScanStep>=oreScanStride||n+1==steps){
@@ -265,6 +324,8 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     if(caveMode)exploreMiningCave(feet,state["constructionCaveDetour"],up?"staircase_up":"staircase_down");
     progress(up?"staircase_up":"staircase_down",{{"completed",n+1},{"total",steps},{"pos",jp(feet)},{"oresCollected",oresCollected},{"backfilled",backfilled}});
     if(ironTarget>0&&count(inventory(),"raw_iron")>=ironTarget)break;
+    harvested.clear();
+    ++n;
   }
 }
 void Engine::bridge(P goal,std::string material){P feet=point(status()["pos"]);if(feet[1]!=goal[1])throw Failure("bad_args","水平搭路的目标须同高");api("posture",{{"sneak",true}});try{corridor(goal,material,true);}catch(...){try{api("posture",J::object());}catch(...){}throw;}api("posture",J::object());}
