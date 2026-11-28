@@ -74,9 +74,17 @@ J Engine::survive(const J& p){
     double lastRecoveryHealth=-1;
     int lastRecoveryFood=-1;
     long long lastHealingAt=0;
+    const long long protectionStarted=clockms();
     while(true){
       s=status(false);if(s.value("in_water",false)||s.value("submerged",false)){reachShore();continue;}if(s.value("in_lava",false))return survive({{"kind","lava"},{"combatAttempted",true}});
       inv=inventory();shield=count(inv,"shield")>0;if(shield)equip("shield","off-hand");
+      if(lowHealth&&s.value("health",20.0)<recoveryHealth(s)&&s.value("food",20)<18&&clockms()-protectionStarted>=12000){
+        state["combat"]["healingDeferred"]={{"health",s.value("health",20.0)},{"food",s.value("food",20)},{"dimension",dimension}};
+        protection["active"]=false;protection["lastPos"]=s["pos"];save();
+        if(shield)api("posture",{{"shield",true}});else api("posture",J::object());
+        progress("regeneration_unavailable",{{"kind",kind},{"health",s.value("health",20.0)},{"food",s.value("food",20)},{"threats","still_nearby"},{"elapsedMs",clockms()-protectionStarted},{"message","短时保护未能脱离威胁且没有可用食物，不再等待回血；交还原任务继续移动"}});
+        return {{"protected",false},{"stopReason","regeneration_unavailable"},{"kind",kind},{"moves",moves},{"health",s.value("health",20.0)},{"food",s.value("food",20)}};
+      }
       auto entities=api("getEntities",{{"radius",16},{"types",J::array({"hostile"})}}).value("entities",J::array());J threats=J::array();double nearest=999;J closest;
       // Occlusion after sealing a pocket is not evidence that enemies left.
       for(auto e:entities){if(!e.contains("pos"))continue;auto n=name(e);bool neutral=std::set<std::string>{"enderman","zombified_piglin","piglin","wolf","bee","polar_bear","iron_golem","llama","trader_llama"}.count(n)||(n=="spider"&&s.value("is_day",false));if(neutral&&!e.value("aggressive",false)&&!e.value("angry",false)&&!e.value("confirmed_attacker",false)&&e.value("id",-2)!=p.value("entity_id",-1))continue;double d=0;for(int i=0;i<3;i++)d+=std::pow(e["pos"][i].get<double>()-s["pos"][i].get<double>(),2);d=std::sqrt(d);double safe=std::set<std::string>{"skeleton","stray","bogged","pillager","witch","blaze","ghast"}.count(n)?14:(lowHealth?10:8);if(d<safe){threats.push_back(e);if(d<nearest){nearest=d;closest=e;}}}
@@ -148,7 +156,10 @@ J Engine::survive(const J& p){
       if(s.value("food",20)<18)maintain(J::object());std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
   }
-  if(!p.value("combatAttempted",false)&&p.contains("entity_id")&&s.value("health",20.0)>=7){auto attempt=combat({{"entity_id",p["entity_id"]}});s=status(false);if(s.value("health",20.0)>=10&&kind=="combat")return attempt;}
+  // Only spend time attacking a single manageable threat. In a swarm,
+  // against a creeper, or at low health, attacking in place gives hostiles
+  // repeated free hits. Retreat or seal a shelter first.
+  if(!p.value("combatAttempted",false)&&kind=="combat"&&p.contains("entity_id")&&s.value("health",20.0)>=10){auto attempt=combat({{"entity_id",p["entity_id"]}});s=status(false);if(s.value("health",20.0)>=10)return attempt;}
   if(s.value("submerged",false)||s.value("in_water",false)){auto result=reachShore();return {{"survival",result},{"health",status(false).value("health",20.0)}};}
   if(s.value("in_water",false)||s.value("in_lava",false))api("posture",{{"jump",true},{"shield",false}});else if(shield)api("posture",{{"shield",true}});
   if(kind=="fall"||kind=="fire"){P feet=point(s["pos"]);if(count(inv,"water_bucket")&&dimension.find("nether")==std::string::npos){equip("water_bucket");P below=add(feet,{0,-1,0});if(support(block(below,true)))api("interact",{{"pos",jp(below)}});}}

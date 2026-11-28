@@ -51,7 +51,7 @@ export class NativeTacResponder {
           this.events.emit("tac-protection-blocked",{kind:active.kind,error:completion?.error,warning:completion?.warning});
         }else {
           const healingDeferred=completion?.outcome?.result?.stopReason==="regeneration_unavailable";
-          this.completedKey=active.kind==="combat"||healingDeferred?null:this.decisionKey(active);
+          this.completedKey=active.kind==="combat"?null:this.decisionKey(active);
           this.awaitingSafe=false;
         }
         this.current=this.pending;this.pending=null;

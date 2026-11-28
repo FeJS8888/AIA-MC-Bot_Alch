@@ -101,6 +101,17 @@ test('unavailable healing releases ordinary work and a newly nearby threat react
   assert.equal(frames[1].kind,'low_health');
   assert.equal(frames[2].kind,'low_health');
 });
+test('low-health protection stops waiting when food is unavailable and nearby mobs remain',async()=>{
+  const w=escapeWorld({blocked:true,health:6.5,food:17});
+  await scenario(w.api,async bridge=>{
+    const started=Date.now();
+    const out=await bridge.run('survive',{kind:'low_health'}).promise;
+    assert.equal(out.result.stopReason,'regeneration_unavailable');
+    assert.equal(out.result.protected,false);
+    assert.ok(Date.now()-started<16000);
+    assert.ok(out.state.combat.healingDeferred);
+  });
+});
 test('a checked escape route rejects liquid support instead of running into it',async()=>{
   const w=escapeWorld({liquid:true});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'}).promise;assert.equal(out.result.protected,true);assert.ok(w.controls.length);assert.ok(w.controls.every(c=>Math.abs(c.yaw-Math.PI/2)>.01),'direct west path crosses known lava');});
 });

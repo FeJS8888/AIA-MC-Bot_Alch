@@ -8,7 +8,13 @@ function warningEnvironmentKey(snapshot = {}) {
   const status = snapshot.status || {};
   const position = Array.isArray(status.pos) ? status.pos.map(value => Math.floor(Number(value) || 0)) : null;
   const inventory = (snapshot.inventory?.items || []).map(item => [item.name, Number(item.count) || 0]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-  return JSON.stringify([status.dimension || null, position, inventory]);
+  const hostiles = (snapshot.entities || []).filter(entity => entity.hostile || entity.is_hostile || ["hostile", "monster"].includes(entity.type)).map(entity => entity.name || entity.type).sort();
+  return JSON.stringify([status.dimension || null, position, status.is_day, hostiles, inventory]);
+}
+function coordinateKey(value) {
+  const coordinates = Array.isArray(value) ? value : typeof value === "string" ? value.trim().split(/[\s,]+/).map(Number) : null;
+  return Array.isArray(coordinates) && coordinates.length === 3 && coordinates.every(Number.isFinite)
+    ? coordinates.map(Math.floor).join(",") : null;
 }
 
 export const SCRIPT_CATALOG = {
@@ -29,7 +35,8 @@ export const SCRIPT_CATALOG = {
   workshop: { mode: "craft|smelt|store|take", items: [{ item: "stick", count: 8 }] },
   discard_items: { items: [{ item: "cobbled_deepslate", count: 64 }] },
   craft: { item: "crafting_table", count: 1 }, equip: { item: "iron_sword", slot: "hand" },
-  mark_anchor: { name: "矿洞入口" }, maintain: { home: "家" }, inspect_state: {}
+  mark_anchor: { name: "矿洞入口" }, maintain: { home: "家" }, inspect_state: {},
+  chat: { message: "不超过100字符，不以斜线开头" }
 };
 export function normalizeNativePlan(raw) {
   if (!raw || !Array.isArray(raw.tasks)) throw new Error("Distribution 必须返回 tasks 数组");
@@ -45,8 +52,8 @@ export function normalizeNativePlan(raw) {
   return { planId: `native-${randomUUID()}`, rationale: String(raw.rationale || ""), priorities: raw.priorities || [], tasks, createdAt: Date.now() };
 }
 export class NativeDistribution {
-  constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json", earlyGame = false }) {
-    Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath });this.debugHints = [];this.currentPlan = null;this.running = null;this.lastRunAt = 0;this.lastFailure = null;this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;this.workareaRetryAt = 0;this.workareaLastCompleted = null;this.workareaFailureKey = null;this.workareaFailureCount = 0;this.workareaBlocked = null;this.warningRetryAt = 0;this.warningFailureKey = null;this.warningFailureCount = 0;this.warningBlocked = null;this.saving = Promise.resolve();
+  constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json", isChatEnabled = () => false, earlyGame = false }) {
+    Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath, isChatEnabled });this.debugHints = [];this.currentPlan = null;this.running = null;this.lastRunAt = 0;this.lastFailure = null;this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;this.workareaRetryAt = 0;this.workareaLastCompleted = null;this.workareaFailureKey = null;this.workareaFailureCount = 0;this.workareaBlocked = null;this.warningRetryAt = 0;this.warningFailureKey = null;this.warningFailureCount = 0;this.warningBlocked = null;this.lastNavigationRecovery = null;this.saving = Promise.resolve();
     // Emergency scripts borrow the executor, but never own the ordinary
     // work continuation. Keep the interrupted resource job across restarts.
     this.earlyGame = earlyGame;
@@ -105,6 +112,9 @@ export class NativeDistribution {
     this.events.on("action-end", data => {
       if (emergency(data)) return;
       const result = data.result || {};
+      if (data.action?.type === "navigation_recover" && result.reached === true && coordinateKey(result.pos)) {
+        this.lastNavigationRecovery = { target: coordinateKey(data.action.params?.target), position: coordinateKey(result.pos), at: Date.now() };
+      }
       if (data.action?.type === "fishbone_mine" && result.stopReason === "resume_required" && data.task) {
         this.continuingTask = { ...data.task, actions: [{ type: data.action.type, params: data.action.params || {} }] };
         this.continuationProgress = { ...(this.continuationProgress || {}), oresCollected: result.oresCollected, laneId: result.laneId || data.action.params?.laneId || "1", route: result.route || null, updatedAt: Date.now() };
@@ -151,7 +161,35 @@ export class NativeDistribution {
   }
   async replan(snapshot, { strategicPlan, execution, nativeState, queuedTasks = [], nextTask = false, repair = false } = {}) {
     if (this.running) return this.running;
+    const status = snapshot?.status || {};
+    const y = Number(status.pos?.[1]);
+    const currentType = execution?.currentAction?.type || execution?.activeTask?.actions?.[0]?.type || this.continuingTask?.actions?.[0]?.type;
+    const undergroundWork = new Set(["fishbone_mine", "explore_cave", "mine_vein", "staircase_down"]);
+    const inventory = snapshot?.inventory || {};
+    const carried = [...(inventory.items || []), inventory.held, inventory.offhand].filter(Boolean).map(item => item.name || "");
+    const hasTools = carried.some(item => /_(pickaxe|axe|sword)$/.test(item));
+    const hasArmor = Object.values(inventory.armor || {}).some(item => item?.name && /_(helmet|chestplate|leggings|boots)$/.test(item.name));
+    const injuredAndUnequipped = Number(status.health) < 10 && !hasTools && !hasArmor;
+    if (!this.earlyGame && (status.is_day === false || injuredAndUnequipped) && Number.isFinite(y) && y >= 40 && !undergroundWork.has(currentType)) {
+      const columns = snapshot?.spatial?.columns || [];
+      const escape = columns.find(column => column.known && column.walkable && column.direction);
+      const direction = escape?.direction || "z";
+      const reason = status.is_day === false ? "夜间停止地表游荡，沿已验证落脚方向下行到地下；夜晚继续用于采矿" : "低血且没有工具/护甲，先从地表下到有遮蔽的位置，避免在刷怪区停留或继续尝试采集";
+      const plan = normalizeNativePlan({ rationale: reason, priorities: ["离开地表危险区"], tasks: [{ id: "surface-to-underground", title: "离开地表危险区", goal: "沿相邻安全列下行并脱离地表刷怪区", actions: [{ type: "staircase_down", params: { direction, steps: 8 } }] }] });
+      this.currentPlan = plan;
+      this.events.emit("distribution-output", { raw: plan, plan, context: { layer: "distribution", nightPolicy: true } });
+      await this.persist();
+      return plan;
+    }
     const hasAuthoritativeContinuation = Boolean(this.continuingTask && this.resumeExact);
+    const healingDeferred = !nextTask && canContinueWithoutHealing(status, nativeState);
+    if (healingDeferred && this.workareaBlocked?.checked) {
+      this.workareaBlocked = null;
+      this.workareaFailureCount = 0;
+      this.workareaFailureKey = null;
+      this.workareaRetryAt = 0;
+      if (this.lastFailure?.error?.code === "workarea_stalled") this.lastFailure = null;
+    }
     if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation) {
       for (const [key, until] of this.localFailures) if (until <= Date.now()) this.localFailures.delete(key);
       const task = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()));
@@ -180,7 +218,6 @@ export class NativeDistribution {
     if (this.modelBlocked && (this.modelBlocked.code === "llm_budget_exhausted" || Date.now() < this.modelBlocked.retryAt)) return { tasks: [], rationale: this.modelBlocked.message, budgetBlocked: true };
     this.lastRunAt = Date.now();
     this.running = (async () => {
-      const healingDeferred = !nextTask && canContinueWithoutHealing(snapshot?.status, nativeState);
       const resumeAfterProtection = healingDeferred && this.lastFailure?.error?.code === "survival_priority"
         && this.continuingTask?.actions?.[0]?.type !== "navigation_recover";
       const resumeAfterCaveThreat = this.lastFailure?.error?.code === "cave_threat_blocked"
@@ -216,12 +253,28 @@ export class NativeDistribution {
       const measuredAt = Date.now(); let measuredSuccess = false, measuredError = null, inputChars = 0;
       try {
         const inventoryBrief = this.inventoryBrief ? await this.inventoryBrief(snapshot?.inventory) : null;
-        const context = buildDistributionContext({ snapshot, strategicPlan, execution, nativeState, queuedTasks, scriptCatalog: SCRIPT_CATALOG, activeTask, failedTask, continuityMode, continuationProgress: this.continuationProgress, debugHints: this.debugHints, memory: this.memory.snapshot(), memoryArchive: this.memoryArchive.contextSnapshot(), lastFailure: this.lastFailure, inventoryBrief, progressLedger: this.progressLedger });
+        const scriptCatalog = { ...SCRIPT_CATALOG };
+        if (!this.isChatEnabled()) delete scriptCatalog.chat;
+        const context = buildDistributionContext({ snapshot, strategicPlan, execution, nativeState, queuedTasks, scriptCatalog, activeTask, failedTask, continuityMode, continuationProgress: this.continuationProgress, debugHints: this.debugHints, memory: this.memory.snapshot(), memoryArchive: this.memoryArchive.contextSnapshot(), lastFailure: this.lastFailure, inventoryBrief, progressLedger: this.progressLedger });
         inputChars = JSON.stringify({ context, activePlan: compactDistributionPlan(this.currentPlan) }).length;
         this.events.emit("distribution-input", { context, activePlan: compactDistributionPlan(this.currentPlan) });
         if (typeof this.provider?.createAutomationPlan !== "function") throw Object.assign(new Error("Distribution 模型未接入，无法分发自动化任务；请检查模型配置"), { code: "llm_not_configured" });
-        const raw = await this.provider.createAutomationPlan({ context, activePlan: compactDistributionPlan(this.currentPlan), noThink: repair || Boolean(this.lastFailure) });
+        const raw = await this.provider.createAutomationPlan({ context, activePlan: compactDistributionPlan(this.currentPlan), noThink: repair || Boolean(this.lastFailure), chatEnabled: this.isChatEnabled() });
+        if (!this.isChatEnabled()) for (const task of raw.tasks || []) task.actions = (task.actions || []).filter(action => action.type !== "chat");
+        if (!this.isChatEnabled()) raw.tasks = (raw.tasks || []).filter(task => task.actions?.length);
         const plan = normalizeNativePlan(raw);
+        if (this.lastNavigationRecovery && Date.now() - this.lastNavigationRecovery.at < 60000
+            && coordinateKey(snapshot?.status?.pos) === this.lastNavigationRecovery.position) {
+          let skipped = 0;
+          for (const task of plan.tasks) {
+            const before = task.actions.length;
+            task.actions = task.actions.filter(action => action.type !== "navigation_recover"
+              || coordinateKey(action.params?.target) !== this.lastNavigationRecovery.target);
+            skipped += before - task.actions.length;
+          }
+          plan.tasks = plan.tasks.filter(task => task.actions.length);
+          if (skipped) plan.rationale += " 已过滤刚在同一位置完成的无位移导航恢复，直接继续可执行工作。";
+        }
         if (this.lastFailure?.action?.type === "staircase_up" && this.lastFailure?.error?.code === "missing_item") {
           const params = this.lastFailure.action.params || {};
           const direction = ["x", "-x", "z", "-z"].includes(params.direction) ? params.direction : "x";

@@ -50,6 +50,15 @@ test('successful low-health rescue is latched and entity ids never turn protecti
   f.responder.submit({urgent:false,safe:true});
   const second=f.responder.submit(danger);await tick();assert.equal(f.calls.filter(c=>c[0]==='survive').length,2);f.finish();await second;
 });
+test('unavailable regeneration is latched until a safe snapshot or a new danger kind arrives',async()=>{
+  const f=fixture(),danger={urgent:true,kind:'low_health',priority:80,params:{kind:'low_health'}};
+  const first=f.responder.submit(danger);await tick();f.finish({outcome:{result:{stopReason:'regeneration_unavailable'}}});await first;
+  f.responder.submit(danger);
+  assert.equal(f.calls.filter(c=>c[0]==='survive').length,1);
+  f.responder.submit({urgent:true,kind:'surrounded',priority:82,params:{kind:'surrounded'}});
+  await tick();assert.equal(f.calls.filter(c=>c[0]==='survive').length,2);
+  f.finish();await f.responder.running;
+});
 test('only explicit combat decisions use the attack action',async()=>{
   const f=fixture(),done=f.responder.submit({urgent:true,kind:'surrounded',priority:75,params:{kind:'surrounded',entity_id:42}});await tick();
   assert.deepEqual(f.calls[1],['survive','surrounded']);f.finish();await done;
