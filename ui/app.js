@@ -40,6 +40,9 @@ function renderSessionControls(state) {
 function renderRegression(regression) {
   $("#reset-retest").disabled = startingRegression || Boolean(regression?.active);
   const status = $("#regression-status");
+  const address = regression?.spectatorAddress || "";
+  $("#regression-spectator").hidden = !address;
+  if ($("#regression-address").textContent !== address) $("#regression-address").textContent = address;
   if (!regression) return;
   const seconds = Math.round(regression.result?.durationMs / 1000);
   const message = regression.active ? regression.stage
@@ -100,6 +103,7 @@ $("#reset-retest").addEventListener("click", async () => {
   if (startingRegression) return;
   startingRegression = true;
   $("#reset-retest").disabled = true;
+  $("#regression-spectator").hidden = true;
   $("#regression-status").textContent = "正在启动重测…";
   try {
     const response = await fetch("/api/runtime/regression", { method: "POST" });

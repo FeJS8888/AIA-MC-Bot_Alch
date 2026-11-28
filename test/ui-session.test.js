@@ -85,7 +85,9 @@ test("reset and retest starts one isolated test without sending launch settings"
   assert.equal(calls[0].options.body, undefined);
   assert.equal(button.disabled, true);
   assert.match(node("#regression-status").textContent, /隔离测试服/);
-  vm.runInContext("renderRegression({ active: false, passed: true, result: { durationMs: 105000 } })", context);
+  vm.runInContext("renderRegression({ active: false, passed: true, spectatorAddress: '127.0.0.1:50000', result: { durationMs: 105000 } })", context);
   assert.equal(button.disabled, false);
   assert.match(node("#regression-status").textContent, /铁镐 · 105 秒/);
+  assert.equal(node("#regression-spectator").hidden, false);
+  assert.equal(node("#regression-address").textContent, "127.0.0.1:50000");
 });

@@ -67,6 +67,7 @@ export class OpeningRegression {
   state = null;
   run = null;
   controller = null;
+  world = null;
 
   start() {
     if (this.run) return { ok: false, error: "开局重测正在运行" };
@@ -79,18 +80,31 @@ export class OpeningRegression {
   async stop() {
     this.controller?.abort(new Error("调试服务已停止"));
     await this.run;
+    await this.closeWorld();
+  }
+
+  async closeWorld() {
+    if (!this.world) return;
+    const { game, scratch, state } = this.world;
+    this.world = null;
+    delete state.spectatorAddress;
+    await stopProcess(game, "stop");
+    // scratch is the absolute directory allocated by mkdtemp for this server.
+    await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 
   async execute(signal) {
-    let scratch, game, api, runner;
+    let api, runner;
     const logRoot = path.join(root, "data", "opening-regression");
     try {
       const jar = path.resolve(root, process.env.MC_REGRESSION_SERVER_JAR || "local-server-1.21.11/server.jar");
       await access(jar).catch(() => { throw new Error("找不到 Minecraft 1.21.11 测试服务端，可用 MC_REGRESSION_SERVER_JAR 指定 JAR"); });
       await access(NATIVE_EXE).catch(() => { throw new Error("找不到原生程序，请先运行 npm run build-native"); });
+      await this.closeWorld();
       await mkdir(logRoot, { recursive: true });
       this.state.logDir = await mkdtemp(path.join(logRoot, "run-"));
-      scratch = await mkdtemp(path.join(path.resolve(tmpdir()), "aia-opening-"));
+      const scratch = await mkdtemp(path.join(path.resolve(tmpdir()), "aia-opening-"));
+      const world = this.world = { scratch, state: this.state };
       const gamePort = await freePort();
       const properties = [
         `server-ip=${loopback}`, `server-port=${gamePort}`, "online-mode=false", "level-type=minecraft:flat",
@@ -103,9 +117,10 @@ export class OpeningRegression {
       ]);
       signal.throwIfAborted();
       const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", process.platform === "win32" ? "java.exe" : "java") : "java";
-      game = watchProcess(spawn(java, ["-Xmx1G", "-jar", jar, "nogui"], { cwd: scratch, windowsHide: true }));
+      const game = world.game = watchProcess(spawn(java, ["-Xmx1G", "-jar", jar, "nogui"], { cwd: scratch, windowsHide: true }));
       game.child.stdin.on("error", () => {});
       game.child.stderr.resume();
+      game.closed.then(() => { delete world.state.spectatorAddress; });
       await waitForLine(game, /Done \([\d.]+s\)!/, "测试服启动", signal, 120000);
 
       // Keep the same terrain and supplies across runs. All world changes are
@@ -127,6 +142,14 @@ export class OpeningRegression {
         ["fill 0 -60 -4 2 -60 -4 iron_ore", /filled 3 block/],
         ["setblock -2 -60 -3 coal_ore", /Changed the block/]
       ]) await command(text, response);
+
+      game.lines.on("line", line => {
+        const player = /\[Server thread\/INFO\]: (\w+) joined the game$/.exec(line)?.[1];
+        if (player && player !== username && game.child.stdin.writable) {
+          game.child.stdin.write(`gamemode spectator @a[name=!${username},gamemode=!spectator]\n`);
+        }
+      });
+      this.state.spectatorAddress = `${loopback}:${gamePort}`;
 
       const apiPort = await freePort();
       const config = path.join(scratch, "api.json");
@@ -160,6 +183,7 @@ export class OpeningRegression {
       try {
         const outcome = await Promise.race([
           runner.closed,
+          game.closed.then(() => { throw new Error("隔离测试服提前退出"); }),
           delay(testTimeoutMs + 120000, undefined, { signal: waitSignal }).then(() => { throw new Error("开局重测超时"); })
         ]);
         this.state.passed = outcome.code === 0 && this.state.result?.ironPickaxes > 0;
@@ -173,8 +197,7 @@ export class OpeningRegression {
     } finally {
       await stopProcess(runner);
       await stopProcess(api);
-      await stopProcess(game, "stop");
-      if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      if (!this.state.spectatorAddress || signal.aborted) await this.closeWorld();
       Object.assign(this.state, { active: false, finishedAt: Date.now() });
       if (this.state.logDir) await writeFile(path.join(this.state.logDir, "result.json"), JSON.stringify(this.state, null, 2)).catch(() => {});
     }
