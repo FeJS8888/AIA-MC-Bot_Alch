@@ -6,8 +6,8 @@ const number1 = value => Number.isFinite(Number(value)) ? Number(value).toFixed(
 let showRaw = false;
 const CONFIG_STORAGE_KEY = "minecraft-agent-debug-config";
 const controlDialog = $("#control-dialog");
-let sessionFormKey, controlBusy = false;
-let startingRegression = false;
+let sessionFormKey, controlBusy = false, chatToggleBusy = false;
+let resettingBot = false;
 const launchInput = () => ({ username: $("#mc-username").value, password: $("#mc-password").value, apiBaseUrl: $("#api-base-url").value, llmBaseUrl: $("#llm-base-url").value, llmApiKey: $("#llm-api-key").value, llmModel: $("#llm-model").value });
 function renderSessionControls(state) {
   const session = state.supervisor?.session, running = Boolean(state.supervisor?.workerPid);
@@ -36,19 +36,6 @@ function renderSessionControls(state) {
   $("#restart-agent").disabled = controlBusy || budgetExpired;
   $("#stop-agent").disabled = controlBusy || !running;
   $("#new-session").disabled = controlBusy || running;
-}
-function renderRegression(regression) {
-  $("#reset-retest").disabled = startingRegression || Boolean(regression?.active);
-  const status = $("#regression-status");
-  const address = regression?.spectatorAddress || "";
-  $("#regression-spectator").hidden = !address;
-  if ($("#regression-address").textContent !== address) $("#regression-address").textContent = address;
-  if (!regression) return;
-  const seconds = Math.round(regression.result?.durationMs / 1000);
-  const message = regression.active ? regression.stage
-    : regression.passed ? `通过 · 背包确认获得铁镐 · ${seconds} 秒`
-    : `未通过 · ${regression.error || "重测中断"}`;
-  if (status.textContent !== message) status.textContent = message;
 }
 function setControlBusy(value) {
   controlBusy = value;
@@ -100,21 +87,21 @@ $("#refresh-space").addEventListener("click", async event => {
 });
 $("#open-control").addEventListener("click", () => { if (render.lastState) renderSessionControls(render.lastState); controlDialog.showModal(); });
 $("#reset-retest").addEventListener("click", async () => {
-  if (startingRegression) return;
-  startingRegression = true;
+  if (resettingBot) return;
+  resettingBot = true;
   $("#reset-retest").disabled = true;
-  $("#regression-spectator").hidden = true;
-  $("#regression-status").textContent = "正在启动重测…";
+  $("#regression-status").textContent = "正在重置当前 Bot 并重新登录…";
   try {
-    const response = await fetch("/api/runtime/regression", { method: "POST" });
+    const response = await fetch("/api/runtime/reset", { method: "POST" });
     const body = await response.json();
-    if (!response.ok || !body.ok) throw new Error(body.error || "无法启动重测");
-    startingRegression = false;
-    renderRegression(body.regression);
+    if (!response.ok || !body.ok) throw new Error(body.error || "无法重置当前 Bot");
+    $("#regression-status").textContent = `${body.player} 已在原服务器重新开局`;
   } catch (error) {
-    startingRegression = false;
-    $("#reset-retest").disabled = false;
     $("#regression-status").textContent = error.message;
+  } finally {
+    resettingBot = false;
+    $("#reset-retest").disabled = false;
+    await poll();
   }
 });
 $("#start-agent").addEventListener("click", async event => {
@@ -534,9 +521,30 @@ function renderTac(state) {
 function render(state) {
   render.lastState = state;
   renderSessionControls(state);
-  if (!startingRegression) renderRegression(state.regression);
+  const chatToggle = $("#chat-enabled");
+  if (!chatToggleBusy) chatToggle.checked = Boolean(state.supervisor?.chatEnabled);
+  chatToggle.setAttribute("aria-label", chatToggle.checked ? "允许游戏内聊天和进度播报" : "关闭游戏内聊天和进度播报");
   renderOverview(state); renderFlow(state); renderQueue(state); renderStrategy(state); renderEnvironment(state); renderCalls(state); renderOthers(state); renderTac(state); renderMemory(state);
 }
+
+$("#chat-enabled").addEventListener("change", async event => {
+  const checkbox = event.currentTarget;
+  const requested = checkbox.checked;
+  chatToggleBusy = true;
+  checkbox.disabled = true;
+  try {
+    const response = await fetch("/api/runtime/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: requested }) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.ok === false) throw new Error(result.error || `聊天设置失败 (${response.status})`);
+  } catch (error) {
+    checkbox.checked = !requested;
+    checkbox.title = error.message;
+  } finally {
+    chatToggleBusy = false;
+    checkbox.disabled = false;
+    await poll();
+  }
+});
 
 async function poll() {
   try { const response = await fetch("/api/debug/state", { cache: "no-store" }); if (response.ok) render(await response.json()); }

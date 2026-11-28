@@ -44,6 +44,10 @@ npm start
 
 本地 API 口令保存在被 Git 忽略的 `mc-agent-api/config.json` 中。调试面板的账号填写白名单中的角色名，密码填写该配置中的 `auth.password`。游戏服务器上线后即可连接角色。使用比赛 API 时可以直接在调试面板配置赛事 API 地址。
 
+「启动控制 → 重置并重测」在已配置的服务器上重置当前 Bot。按钮停止旧进程，从登录回执取得实际玩家名，归档本地运行记录，让角色回到开局位置，清空背包、装备、末影箱、经验和进度，再重新启动。普通箱子与世界建筑继续留在原服务器。
+
+重置使用服务器管理连接。给本机调试服务配置 `data/bot-reset-admin.json`，其中 `apiBaseUrl` 填当前 Bot 的 API 地址，`serverProperties` 指向已启用 RCON 的实际服务端 `server.properties`。调试服务通过回环地址读取 RCON 回执。自定义开局位置可填 `spawn`，例如 `[0.5, 64, 0.5]`。归档位于 `data/bot-resets`。
+
 ```powershell
 npm install
 npm run build-native

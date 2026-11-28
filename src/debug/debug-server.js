@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../u
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8" };
 
 export class DebugServer {
-  constructor({ store, host = "127.0.0.1", port = 4173, onStart, onStop, onRestart, onNewSession, onRegression, onHint, onReflection, onSpace, humanTraces = new HumanTraceStore() }) {
+  constructor({ store, host = "127.0.0.1", port = 4173, onStart, onStop, onRestart, onNewSession, onBotReset, onChatToggle, onHint, onReflection, onSpace, humanTraces = new HumanTraceStore() }) {
     this.store = store;
     this.host = host;
     this.port = port;
@@ -16,7 +16,8 @@ export class DebugServer {
     this.onStop = onStop;
     this.onRestart = onRestart;
     this.onNewSession = onNewSession;
-    this.onRegression = onRegression;
+    this.onBotReset = onBotReset;
+    this.onChatToggle = onChatToggle;
     this.onHint = onHint;
     this.onReflection = onReflection;
     this.onSpace = onSpace;
@@ -53,11 +54,20 @@ export class DebugServer {
           try { return this.json(res, 200, await this.onRestart()); }
           catch (error) { return this.json(res, 500, { ok: false, error: error.message }); }
         }
-        if (req.method === "POST" && url.pathname === "/api/runtime/regression") {
-          if (!this.isLocal(req.socket.remoteAddress)) return this.json(res, 403, { ok: false, error: "请在本机启动重测" });
-          if (!this.onRegression) return this.json(res, 503, { ok: false, error: "开局重测需要新版调试服务" });
-          const result = this.onRegression();
-          return this.json(res, result.ok ? 202 : 409, result);
+        if (req.method === "POST" && url.pathname === "/api/runtime/reset") {
+          const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host || "");
+          if (!localHost || !this.isLocal(req.socket.remoteAddress)) return this.json(res, 403, { ok: false, error: "请在本机重置 Bot" });
+          if (!this.onBotReset) return this.json(res, 503, { ok: false, error: "当前服务未启用 Bot 重置" });
+          try { return this.json(res, 200, await this.onBotReset()); }
+          catch (error) { return this.json(res, 400, { ok: false, error: error.message }); }
+        }
+        if (req.method === "POST" && url.pathname === "/api/runtime/chat") {
+          if (!this.onChatToggle) return this.json(res, 503, { ok: false, error: "聊天开关当前不可用" });
+          try {
+            const input = await this.readJson(req);
+            if (typeof input.enabled !== "boolean") return this.json(res, 400, { ok: false, error: "enabled 必须是布尔值" });
+            return this.json(res, 200, await this.onChatToggle(input.enabled));
+          } catch (error) { return this.json(res, 400, { ok: false, error: error.message || "聊天开关更新失败" }); }
         }
         if (req.method === "POST" && url.pathname === "/api/debug/space") {
           if (!this.onSpace) return this.json(res, 503, { ok: false, error: "空间探测尚未启用" });

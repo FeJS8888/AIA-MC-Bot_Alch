@@ -5,13 +5,14 @@ import { loadLaunchConfig, saveLaunchConfig } from "./config-vault.js";
 import { readFile } from "node:fs/promises";
 import { SessionBudget } from "../llm/session-budget.js";
 import { createRunSession, validateRunSession } from "./run-session.js";
+import { archiveBotState, connectResetAdmin, connectResetPlayer, resetPlayer } from "./bot-reset.js";
 
 const WORKER = fileURLToPath(new URL("./runtime-worker.js", import.meta.url));
 const filled = value => typeof value === "string" && value.trim().length > 0;
 const connectionIdentity = value => String(value || "").trim().replace(/\/+$/, "");
 export function mergeLaunchConfig(base, saved = {}, input = null) {
   saved ||= {};
-  const config = { ...base, ...saved, api: { ...base.api, ...saved.api }, intervals: { ...base.intervals, ...saved.intervals }, llm: { ...base.llm, ...saved.llm }, sessionBudget: { ...base.sessionBudget, ...saved.sessionBudget } };
+  const config = { ...base, ...saved, api: { ...base.api, ...saved.api }, chat: { enabled: false, ...base.chat, ...saved.chat }, intervals: { ...base.intervals, ...saved.intervals }, llm: { ...base.llm, ...saved.llm }, sessionBudget: { ...base.sessionBudget, ...saved.sessionBudget } };
   for (const field of ["baseUrl", "apiKey", "model"]) if (!filled(config.llm[field]) && filled(base.llm?.[field])) config.llm[field] = base.llm[field];
   if (!input) return config;
   if (filled(input.username) && input.username.trim() !== config.api.username && !filled(input.password)) throw new Error("更换游戏账号时请填写该账号密码");
@@ -42,7 +43,7 @@ export class RuntimeSupervisor {
         sessionBudget = { ...usage, limits: session.tokenBudget || null, reserved };
       }
     } catch {}
-    return { ...this.state, sessionBudget, supervisor: { restartCount: this.restartCount, autoRestart: this.autoRestart, workerPid: this.worker?.pid || null, session: this.session || null } };
+    return { ...this.state, sessionBudget, supervisor: { restartCount: this.restartCount, autoRestart: this.autoRestart, workerPid: this.worker?.pid || null, chatEnabled: Boolean(this.config?.chat?.enabled), session: this.session || null } };
   }
   async readSession() {
     try { this.session = JSON.parse(await readFile(this.sessionFile, "utf8")); }
@@ -75,6 +76,17 @@ export class RuntimeSupervisor {
       if (connectionFields(config) === connectionFields(this.config)) return { ok: true, status: this.state.status };
       await this.#stop();
       return { ...await this.#start(null, config), reconfigured: true };
+    });
+  }
+  async setChatEnabled(enabled) {
+    if (typeof enabled !== "boolean") throw new Error("聊天开关需要布尔值");
+    return this.#exclusive(async () => {
+      const config = this.config || mergeLaunchConfig(loadConfig(), await this.loadSaved());
+      config.chat = { ...config.chat, enabled };
+      await this.save(config);
+      this.config = config;
+      if (this.worker) await this.call("chat-toggle", { input: { enabled } });
+      return { ok: true, enabled };
     });
   }
   async #exclusive(fn) {
@@ -166,5 +178,31 @@ export class RuntimeSupervisor {
   }
   async restart() {
     return this.#exclusive(async () => { await this.#stop(); return this.#start(null); });
+  }
+
+  async resetAndRestart() {
+    return this.#exclusive(async () => {
+      const config = this.config || mergeLaunchConfig(loadConfig(), await this.loadSaved());
+      assertCredentials(config);
+      const admin = await connectResetAdmin(config.api);
+      let archive, profile;
+      try {
+        await this.#stop();
+        profile = await connectResetPlayer(config.api, admin);
+        archive = await archiveBotState(config, { sessionFile: this.sessionFile, ledgerFile: this.ledgerFile });
+        this.session = null;
+        this.state = { status: "resetting", layers: {}, timeline: [], toolCalls: [], llmCalls: [], runtimeEvents: [] };
+        await resetPlayer(admin, profile);
+        await profile.client.logout();
+        this.restartCount = 0;
+        return { ...await this.#start(null, config), player: profile.player, archive };
+      } catch (error) {
+        if (profile?.client.token) await profile.client.logout().catch(() => {});
+        if (!archive) throw error;
+        throw new Error(`${error.message}。旧记录已归档至 ${archive}`);
+      } finally {
+        admin.close();
+      }
+    });
   }
 }

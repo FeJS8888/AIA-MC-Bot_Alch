@@ -7,11 +7,12 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/control.css">
   <link rel="stylesheet" href="/flow.css">
+  <link rel="stylesheet" href="/chat.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">MC</span><div><strong>Agent 调试台</strong><small>运行观察与决策记录</small></div></div>
-    <div class="live-state"><span class="pulse"></span><span id="connection-state">等待运行时</span><time id="updated-at">--</time><button class="control-button" id="open-control">启动控制</button></div>
+    <div class="live-state"><span class="pulse"></span><span id="connection-state">等待运行时</span><time id="updated-at">--</time><label class="chat-toggle" title="允许 Bot 通过游戏 API 与玩家聊天，并自动播报任务进度"><input id="chat-enabled" type="checkbox"><span>游戏内聊天</span></label><button class="control-button" id="open-control">启动控制</button></div>
   </header>
   <main>
     <section class="overview" aria-label="当前状态">
@@ -116,7 +117,6 @@
         <p class="helper-text" id="session-summary">继续本轮会沿用原截止时间和用量；新一轮会先归档旧记录。</p>
         <div class="form-grid session-grid">
           <label>新一轮时长（小时）<input id="session-hours" type="number" min="0.016666666666666666" max="168" step="any" value="4" required></label>
-          <label class="session-unlimited"><input id="session-unlimited" type="checkbox"> 不限制 Token 用量</label>
           <label class="session-unlimited"><input id="session-unlimited" type="checkbox" checked> 不限制 Token 用量</label>
           <label>输入 Token 上限<input id="session-input" type="number" min="1" step="1" value="8000000" required></label>
           <label>输出 Token 上限<input id="session-output" type="number" min="1" step="1" value="1500000" required></label>
@@ -126,9 +126,8 @@
       </section>
       <section class="session-controls session-new-foot" aria-labelledby="regression-heading">
         <div>
-          <div class="session-heading"><h3 id="regression-heading">开局回归测试</h3></div>
-          <p class="helper-text" id="regression-status" role="status">在独立的固定场地从空背包跑到铁镐。</p>
-          <p class="helper-text" id="regression-spectator" hidden>Java 1.21.11 旁观地址 <code id="regression-address"></code></p>
+          <div class="session-heading"><h3 id="regression-heading">重置当前 Bot</h3></div>
+          <p class="helper-text" id="regression-status" role="status">清空原服务器上该角色的背包、末影箱与经验，归档本地记录后重新开局。</p>
         </div>
         <button type="button" class="control-button" id="reset-retest" aria-describedby="regression-status">重置并重测</button>
       </section>
