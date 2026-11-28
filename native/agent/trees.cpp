@@ -80,7 +80,9 @@ J Engine::harvestTrees(const J& p){
           tool(true);dig(overhead,false,false,false);if(isLog(name(b)))mined++;
         }else return false;
       }
-      std::string material=filler();
+      std::string material;
+      try{material=filler();}
+      catch(const Failure& e){if(e.code=="missing_item")return false;throw;}
       if(protectedAt(feet)||!air(block(feet,true)))return false;
       safeStand(feet);
       api("control",{{"jump",true},{"ms",300}});auto airborne=status();
@@ -130,17 +132,18 @@ J Engine::harvestTrees(const J& p){
       }
       if(candidates.empty()){
         if(explored++>=explore)throw Failure("resource_unavailable","附近没有可达树木",{{"currentCount",current},{"mined",mined},{"incompleteTrees",incomplete}});
-        bool moved=false;
-        for(P d:dirs){P q=add(feet,{d[0]*9,0,d[2]*9});if(visited.count(q)||distance(origin,q)>48)continue;visited.insert(q);if(!stand(q))continue;
-          try{navigate(q);moved=true;break;}catch(const Failure&e){if(!localFailure(e))throw;}
-        }
-        if(!moved)throw Failure("resource_unavailable","没有可达树木或中距探索位置",{{"currentCount",current},{"mined",mined}});
+        if(!exploreResourceGround(origin,visited))throw Failure("resource_unavailable","没有可达树木或中距探索位置",{{"currentCount",current},{"mined",mined}});
         continue;
       }
       tool(true);
     }
     auto eyeDistance=[&](P q){return std::hypot(std::hypot(q[0]+0.5-s["pos"][0].get<double>(),q[2]+0.5-s["pos"][2].get<double>()),q[1]+0.5-s["pos"][1].get<double>()-1.62);};
-    std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){bool ar=eyeDistance(a)<=4.2,br=eyeDistance(b)<=4.2;if(ar!=br)return ar;if(ar&&a[1]!=b[1])return a[1]>b[1];return distance(feet,a)<distance(feet,b);});
+    std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){
+      const bool aInReach=eyeDistance(a)<=4.2,bInReach=eyeDistance(b)<=4.2;
+      if(aInReach!=bInReach)return aInReach;
+      if(aInReach&&a[1]!=b[1])return current<target&&!onPillar()?a[1]<b[1]:a[1]>b[1];
+      return distance(feet,a)<distance(feet,b);
+    });
     P q=candidates.front();candidates.erase(candidates.begin());
     try{
       if(!isLog(name(block(q,true))))continue;
@@ -163,7 +166,12 @@ J Engine::harvestTrees(const J& p){
       if(!onPillar()&&current<initial+mined&&mined%4==0)collectWood();
       report("tree_harvest");
       if(mined%4==0)candidates.clear();
-    }catch(const Failure&e){if(!localFailure(e))throw;recoverTreePillar();rejected.insert(q);report("tree_local_obstacle");}
+    }catch(const Failure&e){
+      if(!localFailure(e))throw;
+      recoverTreePillar();
+      rejected.insert(q);
+      progress("tree_local_obstacle",{{"root",jp(root)},{"log",jp(q)},{"code",e.code},{"message",e.what()},{"details",e.details}});
+    }
   }
   recoverTreePillar();active=false;saveTree();report("finished");
   return {{"currentCount",current},{"targetCount",target},{"mined",mined},{"treesCompleted",trees},{"incompleteTrees",incomplete},{"targetReached",current>=target}};

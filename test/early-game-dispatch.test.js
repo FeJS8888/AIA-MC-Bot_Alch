@@ -1,0 +1,67 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { selectEarlyGameWork } from "../src/native/early-game.js";
+import { NativeDistribution } from "../src/native/distribution.js";
+import { EventBus } from "../src/core/events.js";
+
+function snapshot(stock = {}, status = {}, covered = false) {
+  return {
+    status: { alive: true, ready: true, is_day: true, health: 20, dimension: "overworld", pos: [0.5, 80, 0.5], ...status },
+    inventory: { items: Object.entries(stock).map(([name, count]) => ({ name, count })) },
+    spatial: covered ? { origin: [0, 80, 0], ownColumn: [{ name: "stone" }, { name: "stone" }] } : undefined
+  };
+}
+
+test("the local opening progresses from empty inventory to an iron pickaxe", () => {
+  const stages = [
+    [{}, "chop_tree"],
+    [{ oak_log: 3 }, "wooden_pickaxe"],
+    [{ wooden_pickaxe: 1, stick: 2 }, "mine_vein"],
+    [{ wooden_pickaxe: 1, cobblestone: 3, stick: 2 }, "stone_pickaxe"],
+    [{ stone_pickaxe: 1 }, "mine_vein"],
+    [{ stone_pickaxe: 1, raw_iron: 3, cobblestone: 8 }, "furnace"],
+    [{ stone_pickaxe: 1, raw_iron: 3, furnace: 1, charcoal: 1 }, "raw_iron"],
+    [{ stone_pickaxe: 1, iron_ingot: 3, stick: 2 }, "iron_pickaxe"]
+  ];
+  for (const [inventory, expected] of stages) {
+    const action = selectEarlyGameWork(snapshot(inventory)).actions[0];
+    assert.equal(action.params.item || action.type, expected);
+  }
+  assert.equal(selectEarlyGameWork(snapshot({ iron_pickaxe: 1 })), null);
+});
+
+test("night above Y=40 uses actual overhead cover before requesting descent", () => {
+  const stock = { stone_pickaxe: 1 };
+  assert.equal(selectEarlyGameWork(snapshot(stock, { is_day: false }, true)).actions[0].type, "mine_vein");
+  assert.equal(selectEarlyGameWork(snapshot(stock, { is_day: false })).actions[0].type, "staircase_down");
+});
+
+test("a nighttime opening crafts the next pickaxe as soon as its materials are ready", () => {
+  const night = { is_day: false, nearest_hostile: { dist: 16 } };
+  const wooden = selectEarlyGameWork(snapshot({}, night)).actions[0];
+  assert.equal(wooden.type, "chop_tree");
+  assert.equal(wooden.params.exploreSteps, 0);
+
+  const stone = selectEarlyGameWork(snapshot({ wooden_pickaxe: 1, cobblestone: 3, stick: 2 }, night)).actions[0];
+  assert.equal(stone.params.item, "stone_pickaxe");
+});
+
+test("a failed local search chooses a bounded iron descent even when the model is blocked", async () => {
+  const eventBus = new EventBus();
+  const dispatch = new NativeDistribution({ eventBus, earlyGame: true, provider: {}, filePath: null });
+  dispatch.modelBlocked = { code: "llm_budget_exhausted" };
+  const observed = snapshot({ stone_pickaxe: 1 });
+  const [task] = (await dispatch.replan(observed)).tasks;
+  eventBus.emit("action-warning", { action: task.actions[0], taskId: task.id, task, warning: { code: "resource_unavailable" } });
+  const [alternate] = (await dispatch.replan(observed, { repair: true })).tasks;
+  assert.equal(alternate.actions[0].type, "staircase_down");
+  assert.equal(alternate.actions[0].params.ironTarget, 3);
+
+  const action = alternate.actions[0];
+  const failedDirection = action.params.direction;
+  eventBus.emit("action-start", { task: alternate, action });
+  action.params.steps = 2;
+  eventBus.emit("action-warning", { action, taskId: alternate.id, task: alternate, warning: { code: "path_not_found" } });
+  const [recovery] = (await dispatch.replan(observed, { repair: true })).tasks;
+  assert.notEqual(recovery.actions[0].params.direction, failedDirection);
+});

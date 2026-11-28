@@ -45,7 +45,7 @@ void Engine::harvestOre(P ore){
         walkPickup=support(block(floor))&&passable(block(head));
       }
       dig(ore,!scaffold&&!walkPickup,false,false);
-      if(walkPickup&&stand(ore)){
+      if(walkPickup&&stock()<=before&&stand(ore)){
         try{rawMove(ore,true,feet);}
         catch(const Failure& e){
           if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled"}.count(e.code))throw;

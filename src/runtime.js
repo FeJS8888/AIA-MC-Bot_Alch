@@ -25,7 +25,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const client = api || new Agent(config.api.username, config.api.password, { baseUrl: config.api.baseUrl });
   const worldModel = new WorldModel(client, { observationIntervalMs: config.intervals.observationMs });
   const routes = new RouteMemory({ filePath: config.routes?.filePath || "data/routes.json" });
-  const bridge = new NativeBridge({ api: client, stateFile: config.native?.stateFile || "data/native-state.json", imports: Object.fromEntries(routes.anchors), onApi: data => {
+  const bridge = new NativeBridge({ api: client, executable: config.native?.executable, stateFile: config.native?.stateFile || "data/native-state.json", imports: Object.fromEntries(routes.anchors), onApi: data => {
     const current = executor?.running;
     eventBus.emit("native-api", { ...data, planId: current?.planId || null, taskId: current?.task?.id || null, source: current?.source || "C++ 自动化", parentAction: current?.action || null });
   } });
@@ -38,13 +38,13 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const progressSnapshot = () => progressLedger.snapshot();
   const inventoryBrief = inventory => bridge.inventoryBrief(inventory);
   const strategy = new StrategicEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minReplanMs: config.intervals.strategicMinReplanMs || STRATEGIC_INTERVAL_MS, routeMemory: routes, memory, memoryArchive: archive, inventoryBrief, filePath: config.runtimeState?.filePath || "data/runtime-state.json" });
-  const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json" });
+  const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json", earlyGame: config.earlyGame !== false });
   const reflection = new ReflectionEngine({ provider: llm, eventBus, sessionBudget: config.sessionBudget, minIntervalMs: config.intervals.reflectionMinMs || 135000, filePath: config.reflection?.filePath || "data/reflection-latest.json" });
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
   const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
   let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null;
   const timingModel = new TimingModel({ ...config.timing, onError: error => eventBus.emit("runtime-warning", { type: "timing-storage", message: error.message }) });
-  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: provider.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !tacBusy && !executor.paused && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
+  const prefetch = new DistributionPrefetch({ model: timingModel, modelName: provider.model || "custom", eventBus, executor, getSnapshot: () => worldModel.latest, canPrefetch: () => active && !stopped && !tacBusy && !executor.paused && !distribution.currentPlan?.localPolicy && !distribution.running && !distributionDispatch, requestPlan: () => distribute(true, true, true) });
   debugStore.prefetch = prefetch;
   const input = () => ({ environment: worldModel.latest, events: [...(debugStore.snapshot().timeline || []), ...(debugStore.snapshot().toolCalls || [])], hints: distribution.debugHints, currentPlan: distribution.currentPlan, strategicPlan: strategy.currentPlan, memoryArchive: archive.snapshot() });
   const waitReady = async () => { for (let i = 0; i < 90; i++) { try { const s = (await client.status()).result;if(s?.ready&&s.alive)return s; } catch {} await new Promise(r => setTimeout(r, 1000)); } throw new Error("等待 Agent 就绪超时"); };
@@ -59,7 +59,10 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
     for (let refresh = 0; refresh < 2; refresh++) {
       const epoch = distributionFailureEpoch, requestedHintRevision = hintRevision, execution = executor.snapshot();
       let plan;
-      try { plan = await distribution.replan(worldModel.latest, { strategicPlan: strategy.currentPlan, execution, queuedTasks: execution.queuedTasks, nativeState: executor.nativeState, nextTask, repair }); }
+      try {
+        const snapshot = nextTask ? worldModel.latest : await worldModel.refresh({ force: true });
+        plan = await distribution.replan(snapshot, { strategicPlan: strategy.currentPlan, execution, queuedTasks: execution.queuedTasks, nativeState: executor.nativeState, nextTask, repair });
+      }
       catch { return null; }
       if (stopped || !active) return null;
       if (epoch !== distributionFailureEpoch) {
@@ -219,7 +222,10 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         wasAlive=alive;
       });
       reflectionTimer=setInterval(() => reflection.summarize(input()).catch(() => {}), config.intervals.reflectionMs || 180000);
-      await strategy.replan(worldModel.latest,{force:true,distribution:null}).catch(e=>eventBus.emit("strategic-error",{error:e}));lastStrategicPhase=estimateEarlySurvivalProgress({environment:worldModel.latest,nativeState:executor.nativeState,progressLedger:progressSnapshot()}).currentIndex;await distribute(false);eventBus.emit("started",{username:config.api.username});
+      lastStrategicPhase = estimateEarlySurvivalProgress({ environment: worldModel.latest, nativeState: executor.nativeState, progressLedger: progressSnapshot() }).currentIndex;
+      strategy.replan(worldModel.latest, { force: true, distribution: null }).catch(error => eventBus.emit("strategic-error", { error }));
+      await distribute(false);
+      eventBus.emit("started", { username: config.api.username });
     },
     async stop({ logout = true } = {}) {
       stopped=true;active=false;prefetch.stop();clearInterval(reflectionTimer);clearTimeout(distributionRetryTimer);clearTimeout(queueEmptyTimer);clearTimeout(repairTimer);

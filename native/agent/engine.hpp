@@ -64,6 +64,8 @@ inline double orePriority(P feet,P ore,std::string resource,const J& inv,int xp=
   return value*(1+2*deficit)/(1+.16*horizontal+.45*std::abs(ore[1]-feet[1])+.015*std::pow(distance(feet,ore),2));
 }
 
+inline P direction(const J& p){auto d=p.value("direction",J("z"));if(d.is_array())return point(d);std::string s=d.is_string()?d.get<std::string>():"z";if(s=="x"||s=="east")return {1,0,0};if(s=="-x"||s=="west")return {-1,0,0};if(s=="-z"||s=="north")return {0,0,-1};if(s=="z"||s=="south")return {0,0,1};throw Failure("bad_args","方向须为 x/-x/z/-z 或水平单位向量");}
+inline std::string entityItem(std::string n){if(n.rfind("minecraft:",0)==0)n=n.substr(10);auto x=n.rfind('x');if(x!=std::string::npos&&x+1<n.size()&&std::all_of(n.begin()+x+1,n.end(),[](unsigned char c){return std::isdigit(c);}))n=n.substr(0,x);return n;}
 class Engine {
   int sequence=0; std::string stateFile; J state; std::string dimension; std::map<P,J> cache; std::set<P> doorwayRepairs;
   long long began=clockms(); int operations=0; int blocksDug=0; int inventoryCleanupAt=-32, toolMaintenanceAt=-32; std::string lastOp, preferredTool; J lastParams; bool rescue=false; bool digCompatibilityAttempted=false; bool sweepingOres=false;
@@ -74,7 +76,7 @@ class Engine {
   J status(bool survival=true); J inventory(); J block(P p,bool fresh=false); void observe(const std::vector<P>& points,bool fresh=false); void invalidate(){cache.clear();}
   void save(); J snapshot(){return state;} bool protectedAt(P p); bool stand(P p); void safeStand(P p);
   int count(const J& inv,const std::string& item); J tidyMiningInventory(J inv); J maintainMiningTools(J inv); std::string filler(); void equip(std::string item,std::string slot="hand");
-  void dig(P p,bool collect=true,bool workarea=false,bool sweep=true); void sweepVisibleOres(P around,std::vector<P>* harvested=nullptr); void place(P p,std::string item); P rawMove(P p,bool requireStand=true,std::optional<P> knownOrigin=std::nullopt);
+  void dig(P p,bool collect=true,bool workarea=false,bool sweep=true); void sweepVisibleOres(P around,std::vector<P>* harvested=nullptr,int limit=128,bool preferIron=false); void place(P p,std::string item); P rawMove(P p,bool requireStand=true,std::optional<P> knownOrigin=std::nullopt);
   J breathe();
   J reachShore();
   bool exploringCave=false;
@@ -82,7 +84,8 @@ class Engine {
   void harvestOre(P p);
   void recoverOreScaffold();
   void illuminate(P feet,P heading=P{0,0,0});
-  void navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
+  bool exploreResourceGround(P origin,std::set<P>& visited);
+  void navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
   void approach(P p,bool localOnly=false); void restoreMiningPosition(P p); void tool(bool wood,std::string resource=""); void deferOre(P p,std::string resource,int requiredTier); void recoverTreePillar();
   J gather(const J& params,bool wood); J harvestTrees(const J& params); J collectDrops(const J& params); J fishbone(const J& params); J buildWorkarea(const J& params); J buildBase(const J& params); J workshop(const J& params); J combat(const J& params); J survive(const J& params); J maintain(const J& params); J recover(const J& params);
   J craft(std::string item,int count,J table=nullptr,bool reclaim=true); void reclaimWorkbench(); J recipes(std::string item,int requested,const J& inv); P facility(std::string kind,const J& params); J route(const J& params); J anchor(const J& params);

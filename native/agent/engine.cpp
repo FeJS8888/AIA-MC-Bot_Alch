@@ -36,6 +36,13 @@ J Engine::api(const std::string& method,J params){
     operations++;lastOp=method;lastParams=params;invalidate();
   }
   auto body=r.value("response",J::object());auto result=body.value("result",J::object());
+  // The public API can acknowledge partial world changes and still report
+  // that the action was interrupted. Let callers reobserve the live world
+  // before resuming a job instead of treating the receipt as completion.
+  if(result.is_object()&&result.contains("interrupted_by")&&result["interrupted_by"].is_string()){
+    const auto cause=result["interrupted_by"].get<std::string>();
+    throw Failure(cause=="death"?"dead":"interrupted","服务端动作被中断",{{"cause",cause},{"method",method},{"receipt",result}});
+  }
   if(method=="dig"&&result.is_object()&&result.contains("tool")&&result["tool"].is_string()&&!preferredTool.empty()&&result["tool"]!=preferredTool&&!state.value("apiBehavior",J::object()).value("autoTool",false)){
     state["apiBehavior"]["autoTool"]=true;save();progress("api_tool_override",{{"requested",preferredTool},{"actual",result["tool"]},{"message","服务端挖掘会自动选工具；停止重复装备，不能宣称已强制使用低级镐"}});
   }
@@ -88,7 +95,7 @@ void Engine::equip(std::string item,std::string slot){
   auto now=status(false);
   if(!matches(J::object(),now)&&!matches(inventory(),now))throw Failure("equip_not_applied","装备后实际栏位不匹配",{{"item",item},{"slot",slot}});
 }
-void Engine::sweepVisibleOres(P around,std::vector<P>* harvested){
+void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool preferIron){
   if(sweepingOres)return;
   sweepingOres=true;
   try{
@@ -102,15 +109,26 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested){
     auto before=status(false);P returnTo=point(before["pos"]);auto scanInventory=inventory();
     const bool hasPickaxe=count(scanInventory,"wooden_pickaxe")+count(scanInventory,"stone_pickaxe")+count(scanInventory,"iron_pickaxe")+count(scanInventory,"diamond_pickaxe")+count(scanInventory,"netherite_pickaxe")>0;
     std::set<P> rejected;
-    while(true){
-      auto found=api("findBlocks",{{"types",oreTypes},{"radius",8},{"limit",128}});std::vector<P> candidates;std::map<P,std::string> resources;
+    int attempts=0;
+    while(attempts<limit){
+      J types=oreTypes;
+      if(preferIron){
+        types=J::array({"iron_ore","deepslate_iron_ore"});
+        const auto stock=inventory();
+        if(count(stock,"coal")+count(stock,"charcoal")==0){
+          types.push_back("coal_ore");
+          types.push_back("deepslate_coal_ore");
+        }
+      }
+      auto found=api("findBlocks",{{"types",types},{"radius",preferIron?5:8},{"limit",128}});std::vector<P> candidates;std::map<P,std::string> resources;
       for(auto entry:found.value("blocks",J::array()))if(entry.contains("pos")){P q=point(entry["pos"]);auto key=dimension+":"+jp(q).dump();auto memo=state["deferredOres"].value(key,J::object());std::string reason=memo.value("reason",std::string());bool retryForTool=hasPickaxe&&(reason=="insufficient_tool_tier"||reason=="missing_tool");if(distance(q,returnTo)<=8&&!rejected.count(q)&&!protectedAt(q)&&(!state["deferredOres"].contains(key)||retryForTool)){candidates.push_back(q);resources[q]=name(entry);}}
       auto rankingInventory=inventory();int xp=status().value("xp_level",30);
       std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){double pa=orePriority(returnTo,a,resources[a],rankingInventory,xp),pb=orePriority(returnTo,b,resources[b],rankingInventory,xp);if(std::abs(pa-pb)>0.05)return pa>pb;return distance(a,returnTo)<distance(b,returnTo);});bool mined=false;
-      for(P q:candidates){try{
+      for(P q:candidates){if(attempts>=limit)break;try{
         auto live=block(q,true);std::string ore=name(live);if(!ends(ore,"_ore")||!live.value("diggable",true)){rejected.insert(q);continue;}
         std::vector<P> neighbors;for(P d:std::array<P,6>{P{1,0,0},P{-1,0,0},P{0,1,0},P{0,-1,0},P{0,0,1},P{0,0,-1}})neighbors.push_back(add(q,d));observe(neighbors,true);
         bool exposed=false;for(P n:neighbors)if(air(block(n)))exposed=true;if(!exposed){rejected.insert(q);continue;}
+        ++attempts;
         status();harvestOre(q);if(harvested)harvested->push_back(q);mined=true;rejected.clear();
         state["deferredOres"].erase(dimension+":"+jp(q).dump());save();progress("incidental_ore",{{"pos",jp(q)},{"block",ore},{"source",jp(around)}});break;
       }catch(const Failure& e){
@@ -192,7 +210,11 @@ void Engine::tool(bool wood,std::string resource){
     preferredTool=item;if(!state.value("apiBehavior",J::object()).value("autoTool",false))equip(item);return;
   }
   if(!wood&&available>0&&available<required)throw Failure("insufficient_tool_tier","现有镐仍可挖普通岩石，但目标矿物要求更高级工具",{{"resource",resource},{"requiredTier",required},{"availableTier",available}});
-  if(!wood)throw Failure("missing_tool","缺少可采集目标的镐");
+  if(!wood&&(ends(resource,"_ore")||resource=="obsidian"))throw Failure("missing_tool","缺少可采集目标的镐");
+  // Hand-diggable terrain and logs must not block route construction or the
+  // first survival steps. A proper tool is an optimization for these blocks,
+  // while ores/obsidian above retain their harvest-tier requirements.
+  preferredTool.clear();
 }
 void Engine::deferOre(P p,std::string resource,int requiredTier){
   auto& deferred=state["deferredOres"];if(!deferred.is_object())deferred=J::object();

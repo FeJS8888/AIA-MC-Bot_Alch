@@ -24,7 +24,8 @@ export class SessionBudget {
   }
   reserve(layer, messages, outputLimit) {
     const session = this.session(), limits = session?.tokenBudget;
-    if (!limits) return null;
+    if (!session) return null;
+    if (!limits) return { startedAt: session.startedAt, layer };
     if (!session.active || this.now() >= session.deadline) throw Object.assign(new Error('本轮运行窗口已结束，停止模型请求'), { code: 'llm_budget_exhausted' });
     const ledger = this.read(session);
     // UTF-8 byte count is a conservative bound for these text-only requests.
@@ -44,7 +45,7 @@ export class SessionBudget {
   settle(ticket, usage) {
     if (!ticket || !usage) return;
     const session = this.session(); if (!session || session.startedAt !== ticket.startedAt) return;
-    const ledger = this.read(session), reservation = ledger.reservations[ticket.id];
+    const ledger = this.read(session), reservation = ticket.id ? ledger.reservations[ticket.id] : ticket;
     if (!reservation) return;
     const input = Number(usage.prompt_tokens ?? usage.input_tokens);
     const output = Number(usage.completion_tokens ?? usage.output_tokens);

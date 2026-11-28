@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { ConversationStore } from "./conversation-store.js";
 import { isDirectCombatThreat } from "../tac/combat-target.js";
 import { SessionBudget } from "./session-budget.js";
@@ -44,10 +45,28 @@ layer_context.inventoryQuickReference 是 C++ 根据本轮实际 inventory 计�
 如果某条经常经过的路线附近地形长期凌乱、频繁导致寻路失败，可以在确认没有箱子、熔炉、工作台、岩浆或其他重要方块后使用 flatten_area 做小范围平整。参数为 {"center":[x,y,z],"radius":4,"targetY":y,"placeItem":"cobblestone","digTypes":["dirt","grass_block","stone"]}；这是低频维护任务，必须明确指定范围和方块，不要为了普通移动主动平整大面积地形。
 navigation_recover 可按目标高差自动选择搭桥、梯子、向下楼梯或向上楼梯；bridge_to、ladder_climb、staircase_down、staircase_up 可直接指定方式，无需历史寻路失败。施工后复核实际位置并继续普通寻路。导航每次只处理一个目标工作；如果已有同一寻路任务正在执行或排队，不要重复提交。不要声称看到了 API 未提供的信息；禁止命令、管理员接口、读取世界存档或违反比赛规则的行为。任务应短小、可恢复。rationale 仅写简短决策依据摘要，不要输出隐藏的逐字内部推理。`;
 
+const QWEN_DISPATCH_REFERENCE = readFileSync(new URL("../../docs/qwen-dispatch-guide.txt", import.meta.url), "utf8");
+
 function parseJson(text) {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  const candidate = fenced ? fenced[1] : text;
-  return JSON.parse(candidate.trim());
+  const content = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fenced = content.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const candidate = (fenced ? fenced[1] : content).trim();
+  const start = candidate.indexOf("{");
+  let depth = 0, quoted = false, escaped = false;
+  for (let i = start; start >= 0 && i < candidate.length; i++) {
+    const char = candidate[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) {
+      try { return JSON.parse(candidate.slice(start, i + 1)); }
+      catch { break; }
+    }
+  }
+  throw Object.assign(new Error("模型回复缺少可解析的 JSON 对象"), { code: "llm_invalid_json" });
 }
 
 export class OpenAICompatibleProvider {
@@ -110,19 +129,7 @@ export class OpenAICompatibleProvider {
     return this.complete(this.providerName, SYSTEM_PROMPT, { layer: "distribution", layer_context: context, activePlan }, 0.2);
   }
   createAutomationPlan({ context, activePlan, noThink = false }) {
-    const system = `你是 Minecraft Distribution，负责把长期 Strategy 与当前情况结合，分发完整的 C++ 自动化任务。只返回合法 JSON，使用中文简短摘要，不输出隐藏推理。
-Distribution 只在没有工作或当前脚本即将结束时生成下一份工作；人工 debugHints 可立即触发重新分发。动作失败时本地会先无模型执行一次检查/安全恢复，不应自动重复失败任务。
-最新用户目标与debugHints优先；钻石装备已穿戴时直接推进附魔，不重做早期阶段。早期生存按 layer_context.earlySurvivalFlow 和战略目标推进：8木头→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→斜向下→临时火柴盒基地→Y=40煤层鱼骨→Y=10铁层鱼骨→铁镐/盾牌→铁剑/铁甲。先核验真实库存、装备、坐标、工作区与已完成任务，选择第一个未完成且当前可行的阶段；不要反复做已完成阶段，不能仅凭计划文本判定完成。遇到原料不足，改派补料任务；地面应急工作台只解决缺工作台，不会补足配方原料。安全风险可暂停当前阶段，但不改变总体顺序。
-你不操作单个方块、单个 API，不输出 dig/place/window_act/attack 等原始动作。只使用 layer_context.scriptCatalog 所列的完整脚本。尽量一次委派一个能长期自行运行的完整脚本；确有前后工序依赖时才追加后续工作。循环、观测、前置检查、取路、工具选择、合成依赖链和进度续跑全部由传统程序完成；不要拆成多个短任务交替请求模型。砍树和指定矿脉采集按 targetCount 停止；鱼骨不指定矿种、目标数量或时间预算。不要无限堆积石料，不重复当前正在执行或队列中已有的工作。
-Strategy 只管长期路线，你负责当前工序。scriptCatalog 是接口参数示例，不是实际坐标；不能复制其中 [0,64,0] 等占位坐标。根据真实空间、库存、记忆、工作区与锚点规划。任务没有总超时参数。普通移动由 C++ 拆为约8到10格，剩余不足10格一次完成；不拆成大量2到3格，也不发几十格远目标给服务端一次搜索。地下远行先调整高度，再搭路或挖路。施工无需最近一次 move_to 失败。
-insufficient_tool_tier 表示有镐但等级不足，不代表需要再造同等级石镐。钻石、红石等先用铁级以上工具；nativeState.deferredOres 保存暂不能采的矿物坐标和所需等级，换好工具后核实再回采。C++鱼骨遇到等级不足的旁支矿会记坐标、保留矿物并继续寻找可采资源。普通探矿已有健康石镐时不要因钻石采不了反复制造石镐；先按实际缺口采铁、熔炼和造铁镐。
-战术新增阶段：铁装后至Y=-55，采钻石/金/青金石；基础31钻扣除实际已制装备和附魔台，以earlySurvivalFlow.diamondBudget缺口为准。之后扩建地下据点、铁桶、钻石工具全甲，尽量弓弩与有水有光的作物/甘蔗，黑曜石用于附魔台和地狱门，本轮不进入下界。路线可选附魔不取消当前专项的镐→剑→甲附魔目标。已有完整铁套或以上装备时禁止主动避开矿洞，旧avoidCaves:true/allowOpenSpace:false不能覆盖此规则。鱼骨和阶梯遇到可达矿洞立即进入C++探索模式，记录caveDetour，先探索、采裸露矿，完成后返回原检查点续同laneId或阶梯。液体不设邻近禁区：有实体隔层、不会挖穿引流即可施工，干燥落脚点邻水可通行；仅实际液体格、会挖穿液体边界或真实危险阻止当前施工。采集和矿洞脚本不得随地放箱或自动存红石、青金石等矿物，背包紧张只清允许的普通石料，确需存取时明确返回据点已有箱子。不要重置主道坐标或把局部边界误当成整项失败；补工具后沿原laneId和检查点继续。阶梯上下行也补采附近矿物；意外入水由C++先上浮换气、封顶找连通空气，再沿水面寻找有实体支撑的干燥岸边，确认in_water=false且on_ground=true才恢复原任务；露头或氧气恢复不算上岸，不要另派导航到水下旧落脚点。
-workshop mode=craft 使用 items:[{item,count,total:true}]（达到背包总数）；mode=smelt 的 item 优先传原料名（如 raw_iron），也兼容成品名（如 iron_ingot，由C++按实际原料及已入炉批次解析），count 是本批产物数量，可选 fuel（煤、木炭、原木、木板、木棍；不填则自动选），原木可以烧出首批木炭。脚本会优先复用附近设施，背包已有熔炉可自动就近放置，清空旧成品、续烧已入炉原料并保存批次，不要因旧槽占用新建熔炉。mode=store|take 使用 items:[{item,count}]、可选 target:[x,y,z]；指定熔炉取物时可加 from:output|input|fuel，默认output。完整配方 DAG 只在本地执行；layer_context.craftReadiness 只给与你工作相关的可行性、缺口和加工步骤。missing 存在时先补料，processing 中 kind=smelt 必须单独熔炼，不能用 craft 代替。不要重复核算脚本已检查的每步原料，禁止把剑斧镐放副手，盾牌使用 off-hand；盔甲栏位为 head/torso/legs/feet。
-砍树用一个 chop_tree 自动循环直到材料达到目标。鱼骨脚本按 laneId 维护固定主道与支道坐标，只在矿道完成、危险或缺少工具时退出；发现的任何可安全采集矿物都顺手采集，完成主道后才扩支道，任务过程中不得被 Distribution 重派任务打断。build_base 用于替换地下基地锚点：以当前位置为中心，先清空火柴盒施工体积，地板发现空气就用指定建筑方块补齐，然后依次封墙、封顶、放置工作台/熔炉/箱子并记录基地锚点；外观先保持朴素，后续再升级。build_workarea 只在确实需要旧式岩壁工作区时调用。合成配方由本地 DAG 预检整条链，确认材料足够后才按原料到成品顺序调用合成；缺料不调用合成。工作台缺失时可在任何可见、可放置且有支撑的位置放置，必要时开出位置，合成结束后回收临时工作台。mark_anchor 记录家/矿洞入口/矿层等；route_navigate 复用路线，验证当前落脚点。
-只有队列空、工作即将结束、动作失败需重新委派或人工提示时才由调度器调用你；不要建议循环调用LLM、逐块指挥或重复inspect_state。queuedTasks 是已排队工作，不得重复安排。taskContinuity.mode=plan_next 时，当前脚本仍会继续执行，已有队列也会先完成；只安排它们全部完成后的工作，不重放当前脚本或队列，不继承当前任务ID，不把尚未获得的资源当作已经入包。提前量由程序根据实测耗时决定，不再固定为4秒。layer_context.control.forbiddenActions 是本地硬约束，绝不能输出其中脚本；仅按当前forbiddenActions执行限制；钻石材料齐备后的扩建/附魔不受旧的深层禁建规则影响。清槽只丢多余普通石料，矿物放补给箱。失败后读取 recentActionFailure，改变条件，禁止相同参数盲重试。earlySurvivalFlow 只包含当前与后续阶段，nativeState 只包含有效锚点/工作区/当前矿道概要；完整路径与路线恢复由本地程序负责，不要索要整个历史。memory.facts 是经筛选的工作记忆，Reflection 不作为工作上下文。没有安全有效工作时返回空 tasks 并解释等待原因。周围方块数量不是通路地图；工作区永久禁止挖掘，禁止提前进入下界、管理员命令或读取存档。远处或遮挡的敌对生物交给Tac判断，不中断普通工作去追击。
-新脚本：explore_cave 在安全可站立矿洞中以中距移动探索并采裸露矿、收经验，targets是背包总目标（不是增量）；caveId必须复用nativeState.caveSurveys中的ID。entry可指定已实测入口；禁止将墙体/矿物nearest当入口。脚本持久化通道、侧分支、危险与回溯栈，不重走已扫描区域；surveyed_reachable_frontier只表示当前可达边界扫完，不能重复派同矿洞。gather_resources在地表寻找甘蔗（保留根）、牛皮；复用surveyId，targets同为总目标。建满15书架与附魔台共需46本书（138纸+46皮）、90木板、4黑曜石、2钻石，扣除已有书/书架；钻石剑另需2钻。优先利用实测可达矿洞暴露面，不继续盲挖深板岩。build_enchanting_area可选center（必须真实安全坐标；不填由脚本选当前位置旁），bookshelves:15；在相邻岩壁扩建5x5两格房间，保护现有设施。enchant_equipment可省target复用附魔区记录，minLevel默认30；脚本按钻石镐→钻石剑→四甲执行，已附魔跳过、经验不足返回缺口，盔甲换用背包旧铁甲后附魔再穿回，禁止把工具放副手。最终按实物enchantments确认，不能用成功动作代替。满级附魔每件需至少30级并消耗3级和3青金石，后续需继续补经验。所有脚本缺料警告应安排补料并续原进度，不反复重建。
-JSON格式：{"rationale":"简短决策依据","priorities":["当前工序"],"tasks":[{"id":"标识","title":"工作名","goal":"可验证目标","actions":[{"type":"scriptCatalog中的脚本名","params":{}}]}]}。`;
-    return this.complete("distribution", system, { layer: "distribution", layer_context: context, activePlan }, 0.1, { timeoutMs: 120000, noThink });
+    return this.complete("distribution", QWEN_DISPATCH_REFERENCE, { layer: "distribution", layer_context: context, activePlan }, 0.1, { timeoutMs: 120000, noThink });
   }
   createStrategy({ context, activePlan, distribution = null }) {
     return this.complete("strategic", STRATEGIC_SYSTEM_PROMPT, { layer: "strategic", layer_context: context, activeStrategicPlan: activePlan, distribution }, 0.15);

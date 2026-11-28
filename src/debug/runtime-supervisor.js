@@ -29,7 +29,21 @@ export class RuntimeSupervisor {
     this.state = { status: "stopped", layers: {}, timeline: [], toolCalls: [], llmCalls: [], runtimeEvents: [] };
     this.autoRestart = false; this.restartCount = 0; this.retryTimer = null; this.stableTimer = null;
   }
-  snapshot() { let sessionBudget=null;try{const budget=new SessionBudget({sessionFile:this.sessionFile,ledgerFile:this.ledgerFile}),session=budget.session();if(session?.tokenBudget){const ledger=budget.read(session);sessionBudget={...ledger,limits:session.tokenBudget,reserved:Object.values(ledger.reservations).reduce((n,r)=>({input:n.input+r.input,output:n.output+r.output}),{input:0,output:0})};delete sessionBudget.reservations;}}catch{}return { ...this.state, sessionBudget, supervisor: { restartCount: this.restartCount, autoRestart: this.autoRestart, workerPid: this.worker?.pid || null, session: this.session || null } }; }
+  snapshot() {
+    let sessionBudget = null;
+    try {
+      const budget = new SessionBudget({ sessionFile: this.sessionFile, ledgerFile: this.ledgerFile });
+      const session = budget.session();
+      if (session) {
+        const { reservations, limits, ...usage } = budget.read(session);
+        const reserved = Object.values(reservations).reduce((total, item) => ({
+          input: total.input + item.input, output: total.output + item.output
+        }), { input: 0, output: 0 });
+        sessionBudget = { ...usage, limits: session.tokenBudget || null, reserved };
+      }
+    } catch {}
+    return { ...this.state, sessionBudget, supervisor: { restartCount: this.restartCount, autoRestart: this.autoRestart, workerPid: this.worker?.pid || null, session: this.session || null } };
+  }
   async readSession() {
     try { this.session = JSON.parse(await readFile(this.sessionFile, "utf8")); }
     catch (error) { if (error.code !== "ENOENT") throw error; this.session = null; }
@@ -77,7 +91,7 @@ export class RuntimeSupervisor {
       this.config.llm = { ...this.config.llm, conversationMaxTurns: 1, conversationMaxChars: 24000 };
       this.config.intervals = { ...this.config.intervals, reflectionMs: 900000, reflectionMinMs: 900000 };
     }
-    if (this.session?.deadline && Date.now() >= this.session.deadline) throw new Error("本轮调试窗口已结束，保持停止状态等待用户设置新窗口");
+    if (this.session?.tokenBudget && Date.now() >= this.session.deadline) throw new Error("本轮预算窗口已结束，请开启新一轮");
     this.config.debug = { ...base.debug, enabled: false };
     this.config.mission = { preNether: this.session?.active && this.session?.goal === "pre-nether" };
     if (this.persist && process.platform === "win32") await this.save(this.config);
@@ -117,7 +131,7 @@ export class RuntimeSupervisor {
   }
   #retry() {
     if (this.retryTimer) return;
-    if (!this.autoRestart || (this.session?.deadline && Date.now() >= this.session.deadline)) return;
+    if (!this.autoRestart || (this.session?.tokenBudget && Date.now() >= this.session.deadline)) return;
     this.restartCount++;
     if (this.restartCount > 5) { this.autoRestart = false; this.state.lastError = "连续五次重启失败，已停止重试，请查看运行日志"; return; }
     this.retryTimer = setTimeout(() => { this.retryTimer = null; this.start().catch(() => { if (!this.worker) this.#retry(); }); }, Math.min(30000, 2000 * this.restartCount));

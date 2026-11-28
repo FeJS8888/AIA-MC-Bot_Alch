@@ -92,5 +92,5 @@ test('a prerequisite warning changes exact resumption into repair of the same ob
   const distribution=new NativeDistribution({eventBus:events,filePath:null,memory:{snapshot:()=>({})},memoryArchive:{contextSnapshot:()=>({})},provider:{createAutomationPlan:async input=>{context=input.context;return {tasks:[{title:'先修复再续原采集',actions:[{type:'maintain',params:{}}]}]};}}});
   events.emit('action-start',{task,action:task.actions[0]});assert.equal(distribution.resumeExact,true);
   events.emit('action-warning',{task,taskId:task.id,action:task.actions[0],warning:{code:'inventory_full'}});assert.equal(distribution.resumeExact,false);
-  await distribution.replan({status:{alive:true}},{execution:{}});assert.equal(context.taskContinuity.mode,'repair_and_continue');assert.equal(context.failedTask.goal,task.goal);
+  await distribution.replan({status:{alive:true}},{execution:{},repair:true});assert.equal(context.taskContinuity.mode,'repair_and_continue');assert.equal(context.failedTask.goal,task.goal);
 });

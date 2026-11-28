@@ -5,17 +5,25 @@ import os from "node:os";
 import path from "node:path";
 import { NativeBridge } from "../src/native/bridge.js";
 
-async function scenario(blockAt,run,saved){
+async function scenario(blockAt,run,saved,{rejectMove=false}={}){
   const dir=await mkdtemp(path.join(os.tmpdir(),"mc-route-recovery-"));
-  const world={pos:[.5,64,.5],dug:new Set(),digOps:[],moves:[],state:null};
+  const world={pos:[.5,64,.5],dug:new Set(),digOps:[],moves:[],controls:[],state:null};
   const key=p=>p.join(",");
   const api={async request(url,{body={}}={}){
-    if(url==="/status")return {ok:true,result:{alive:true,ready:true,health:20,pos:world.pos,dimension:"overworld",held:{name:"stone_pickaxe",count:1,slot:36}}};
+    if(url==="/status")return {ok:true,result:{alive:true,ready:true,on_ground:true,health:20,pos:world.pos,dimension:"overworld",held:{name:"stone_pickaxe",count:1,slot:36}}};
     if(url==="/inventory")return {ok:true,result:{items:[{name:"stone_pickaxe",count:1,slot:36},{name:"cobblestone",count:64}],empty_slots:30}};
     if(url==="/find_blocks")return {ok:true,result:{blocks:[]}};
     if(url==="/get_block")return {ok:true,result:{name:world.dug.has(key(body.pos))?"air":blockAt(body.pos),diggable:true}};
     if(url==="/dig"){world.dug.add(key(body.pos));world.digOps.push(body);return {ok:true,result:{}};}
-    if(url==="/move_to"){world.pos=[body.x,body.y,body.z];world.moves.push(world.pos);return {ok:true,result:{pos:world.pos}};}
+    if(url==="/move_to"){
+      if(rejectMove)return {ok:false,error:{code:"path_not_found",message:"fixture rejects the step"}};
+      world.pos=[body.x,body.y,body.z];world.moves.push(world.pos);return {ok:true,result:{pos:world.pos}};
+    }
+    if(url==="/control"&&rejectMove){
+      world.controls.push(body);
+      world.pos=[1.5,63,.5];
+      return {ok:true,result:{pos:world.pos}};
+    }
     throw new Error(`unexpected ${url}`);
   }};
   const bridge=new NativeBridge({api,stateFile:path.join(dir,"state.json"),executable:process.env.NATIVE_TEST_EXE});
@@ -82,6 +90,15 @@ test("downstairs records its verified landing and does not pathfind for ordinary
     assert.ok(world.digOps.length>0);
     assert.ok(world.digOps.every(op=>op.collect===false));
   });
+});
+
+test("downstairs walks one verified dry step when the API pathfinder refuses it", async () => {
+  await scenario(([x,y,z]) => x===0&&z===0&&y>=64 ? "air" : "stone", async (bridge, world) => {
+    const outcome = await bridge.run("staircase_down", {direction:"x",steps:1}).promise;
+    assert.deepEqual(outcome.result.pos, [1.5,63,.5]);
+    assert.equal(world.controls.length, 1);
+    assert.equal(world.controls[0].forward, true);
+  }, null, {rejectMove:true});
 });
 
 test("staircase clears a reachable gravel roof top-down and continues the same step",async()=>{

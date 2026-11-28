@@ -1,0 +1,112 @@
+const PICKAXES = ["wooden", "stone", "iron", "diamond", "netherite"];
+const DIRECTIONS = ["x", "-x", "z", "-z"];
+
+export function isCovered(snapshot) {
+  const column = snapshot.spatial?.ownColumn;
+  if (!column || !snapshot.status?.pos || !snapshot.spatial?.origin
+      || !snapshot.status.pos.every((value, axis) => Math.floor(value) === snapshot.spatial.origin[axis])) return false;
+  const top = column.slice(-2);
+  return top.some(cell => /^(?:stone|deepslate|cobbled_deepslate|cobblestone|dirt|grass_block|granite|andesite|diorite|tuff|netherrack|.*_planks)$/.test(cell.name));
+}
+
+// Inventory is authoritative for prerequisites, including after death or
+// tool breakage. The long-term progress ledger is intentionally independent.
+export function selectEarlyGameWork(snapshot, nativeState, failedActions = new Set()) {
+  const { status, inventory } = snapshot;
+  if (!status?.ready || !status.alive || !inventory || !Array.isArray(status.pos)) return null;
+  if (status.in_water || status.submerged || status.in_lava || status.on_fire) return null;
+  const stock = new Map();
+  for (const item of inventory.items || []) {
+    const name = String(item.name).replace(/^minecraft:/, "");
+    stock.set(name, (stock.get(name) || 0) + Number(item.count || 0));
+  }
+  const count = name => stock.get(name) || 0;
+  const tier = PICKAXES.findLastIndex(name => count(name + "_pickaxe") > 0);
+  const total = pattern => [...stock].reduce((sum, [name, amount]) => sum + (pattern.test(name) ? amount : 0), 0);
+  const logs = total(/_log$/);
+  const wood = logs * 4 + total(/_planks$/);
+  const stone = count("cobblestone") + count("cobbled_deepslate") + count("blackstone");
+  const stockIron = count("iron_ingot");
+  const rawIron = count("raw_iron");
+  const fuel = (count("coal") + count("charcoal")) * 8 + wood * 1.5 + count("stick") * 0.5;
+  const craft = item => ({ type: "craft", params: { item, count: 1 } });
+  const mine = (types, targetCount, exploreSteps) => ({
+    type: "mine_vein", params: { types, targetCount, radius: 9, exploreSteps, localSearch: true }
+  });
+  const choose = (title, ...actions) => {
+    const action = actions.find(item => !failedActions.has(JSON.stringify(item)));
+    return action ? { title, actions: [action] } : null;
+  };
+  const direction = snapshot.spatial?.columns?.find(column => column.known && column.walkable)?.direction;
+  const headings = [...new Set([direction, ...DIRECTIONS].filter(Boolean))];
+  const stairs = (type, steps) => headings.map(direction => ({ type, params: { direction, steps } }));
+  const covered = isCovered(snapshot);
+  const [, y] = status.pos;
+  const openAtNight = status.dimension === "overworld" && status.is_day === false && !covered && y >= 45;
+  const tableNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "crafting_table" && block.dist <= 8);
+  const topUpWood = (target, exploreSteps = 4) => ({ type: "chop_tree", params: { targetCount: target, radius: 32, exploreSteps } });
+
+  if (tier >= 2) {
+    if (!openAtNight) return null;
+    return choose("夜间转入地下作业", ...stairs("staircase_down", 4));
+  }
+  if (tier === -1 && wood >= (count("crafting_table") || tableNearby ? 0 : 4) + (count("stick") >= 2 ? 3 : 5)) {
+    const task = choose("合成木镐", craft("wooden_pickaxe"));
+    if (task) return task;
+  }
+  if (tier === 0 && stone >= 3 && (count("stick") >= 2 || wood >= 2)) {
+    const task = choose("合成石镐", craft("stone_pickaxe"));
+    if (task) return task;
+  }
+  if (tier === 1 && stockIron >= 3 && (count("stick") >= 2 || wood >= 2)) {
+    const task = choose("合成铁镐", craft("iron_pickaxe"));
+    if (task) return task;
+  }
+  const hostileDistance = Number(status.nearest_hostile?.dist ?? Infinity);
+  if (tier === -1 && openAtNight && status.health >= 16 && hostileDistance > 8) {
+    const task = choose("夜间就近补开局木料", {
+      type: "chop_tree",
+      params: { targetCount: Math.max(3, logs + 2), radius: 10, exploreSteps: 0 }
+    });
+    if (task) return task;
+  }
+  if (openAtNight || (!covered && Number(status.health) < 10 && y >= 45)) {
+    // One short descent gives a bare-handed bot cover and avoids digging a
+    // full flight of stone at hand speed. An equipped bot can keep mining.
+    const task = choose("进入遮蔽处", ...stairs("staircase_down", tier === -1 ? 2 : 4));
+    if (task) return task;
+  }
+  if (tier === -1) {
+    return choose("取得第一批木料", topUpWood(Math.max(3, logs + 2)),
+      ...(status.is_day !== false && covered ? stairs("staircase_up", 3) : []));
+  }
+  if (tier === 0) {
+    if (stone < 3) return choose("取得石镐石料", mine(["stone", "deepslate"], 3, 2), ...stairs("staircase_down", 3));
+    if (count("stick") < 2 && wood < 2) return choose("补石镐木料", topUpWood(logs + 2));
+    return null;
+  }
+  if (stockIron >= 3) {
+    return count("stick") < 2 && wood < 2 ? choose("补铁镐木料", topUpWood(logs + 2)) : null;
+  }
+  const needed = 3 - stockIron;
+  const furnaceNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "furnace" && block.dist <= 8);
+  const hasFurnace = count("furnace") > 0 || furnaceNearby;
+  const smelt = { type: "workshop", params: { mode: "smelt", item: "raw_iron", count: needed } };
+  const pending = Object.values(nativeState?.smeltBatches || {}).find(batch => batch?.input === "raw_iron" && batch.output === "iron_ingot" && batch.complete === false && Number.isInteger(batch.requested));
+  if (pending) {
+    const task = choose("继续原炉熔铁", { ...smelt, params: { ...smelt.params, target: pending.pos, count: pending.requested } });
+    if (task) return task;
+  }
+  if (rawIron >= needed && hasFurnace && fuel >= needed) return choose("熔炼首批铁锭", smelt);
+  if (rawIron >= needed && !hasFurnace) {
+    return stone >= 8 ? choose("合成熔炉", craft("furnace")) :
+      choose("补齐熔炉石料", mine(["stone", "deepslate"], 8, 2), ...stairs("staircase_down", 3));
+  }
+  if (rawIron >= needed && fuel < needed) return choose("补首批熔铁燃料", mine(["coal_ore", "deepslate_coal_ore"], 1, 3),
+    ...(status.is_day !== false || covered ? [topUpWood(logs + 2)] : []));
+  return choose("采集首批铁矿", mine(["iron_ore", "deepslate_iron_ore"], needed, 2),
+    ...stairs("staircase_down", y > 20 ? 6 : 3).map(action => ({
+      ...action, params: { ...action.params, ironTarget: needed }
+    })),
+    mine(["iron_ore", "deepslate_iron_ore"], needed, 6));
+}

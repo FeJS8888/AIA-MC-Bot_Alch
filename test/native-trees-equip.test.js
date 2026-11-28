@@ -182,7 +182,8 @@ test("tree harvest finishes the connected six-log birch after reaching the inven
     assert.equal(outcome.result.treesCompleted, 1);
     assert.equal(outcome.result.incompleteTrees, 0);
     assert.equal(logs.size, 0);
-    assert.equal(digs[0][1], 69);
+    assert.equal(digs[0][1], 64);
+    assert.equal(digs[1][1], 69);
     assert.ok(scans < digs.length, `${scans} scans for ${digs.length} logs`);
   });
 });
@@ -327,8 +328,34 @@ test("base resumes its saved height and dimensions and leaves a usable two-block
     assert.deepEqual(outcome.result.exit, [3, 64, 0]);
     assert.ok(!placed.has("2,64,0") && !placed.has("2,65,0"));
     assert.ok(!placed.has("1,64,0"), "furniture must not block the door route");
-    assert.deepEqual(pos, [0.5, 64, 0.5]);
+    assert.deepEqual(pos, [3.5, 64, 0.5], "the completed house script must leave the bot outside the doorway");
   }, { anchors: {}, routes: {}, workareas: [], baseBuilds: { checkpoint: { center: [0, 64, 0], floorY: 63, width: 5, depth: 5, wallHeight: 3, material: "cobblestone", phase: "walls", complete: false, dimension: "overworld" } } });
+});
+
+test("base repairs a previously sealed entrance through its protected shell and exits", async () => {
+  let pos = [0.5, 64, 0.5];
+  const blocked = new Set(["2,64,0", "2,65,0", "3,64,0"]);
+  const facilities = new Map([["1,64,1", "crafting_table"], ["1,64,-1", "furnace"], ["-1,64,1", "chest"]]);
+  const saved = {
+    anchors: {}, routes: {},
+    workareas: [{ name: "checkpoint", dimension: "overworld", min: [-2, 63, -2], max: [3, 66, 2], entrance: [2, 64, 0], exit: [3, 64, 0], facilities: { crafting_table: [1, 64, 1], furnace: [1, 64, -1], chest: [-1, 64, 1] } }],
+    baseBuilds: { checkpoint: { center: [0, 64, 0], floorY: 63, width: 5, depth: 5, wallHeight: 3, material: "cobblestone", phase: "complete", complete: true, dimension: "overworld", entrance: [2, 64, 0], exit: [3, 64, 0], facility_crafting_table: [1, 64, 1], facility_furnace: [1, 64, -1], facility_chest: [-1, 64, 1] } }
+  };
+  await fixture({ async request(url, { body = {} } = {}) {
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos, dimension: "overworld" } };
+    if (url === "/inventory") return { ok: true, result: { items: [{ name: "stone_pickaxe", count: 1, slot: 36 }, { name: "cobblestone", count: 32 }], held: { name: "stone_pickaxe", count: 1, slot: 36 }, empty_slots: 30 } };
+    if (url === "/get_block") return { ok: true, result: { name: facilities.get(body.pos.join(",")) || (body.pos[1] < 64 ? "stone" : blocked.has(body.pos.join(",")) ? "cobblestone" : "air"), diggable: true } };
+    if (url === "/dig") { blocked.delete(body.pos.join(","));return { ok: true, result: {} }; }
+    if (url === "/move_to") { pos = [body.x, body.y, body.z];return { ok: true, result: { pos } }; }
+    throw new Error(`unexpected ${url}`);
+  } }, async bridge => {
+    const outcome = await bridge.run("build_base", { name: "checkpoint" }).promise;
+    assert.deepEqual(outcome.result.entrance, [2, 64, 0]);
+    assert.deepEqual(outcome.result.exit, [3, 64, 0]);
+    assert.deepEqual([...blocked], []);
+    assert.deepEqual(pos, [3.5, 64, 0.5]);
+    assert.equal(outcome.state.baseBuilds.checkpoint.complete, true);
+  }, saved);
 });
 
 test("zero-progress fishbone chooses a solid face at the new position without rewinding to the cave edge", async () => {
@@ -359,7 +386,7 @@ test("committed fishbone retains its origin and direction when a later open spac
     if(url==="/get_block")return {ok:true,result:{name:body.pos[1]<64||(body.pos[0]===2&&body.pos[2]===0)?"stone":"air"}};
     throw new Error(`unexpected ${url}`);
   }},async bridge=>{
-    const outcome=await bridge.run("fishbone_mine",{laneId:"fixed"}).promise;
+    const outcome=await bridge.run("fishbone_mine",{laneId:"fixed",avoidCaves:true}).promise;
     assert.equal(outcome.result.stopReason,"lane_complete");const lane=outcome.state.fishboneRoutes["fishbone:fixed"];
     assert.equal(lane.mainBlocked.code,"open_space_ahead");
     assert.deepEqual(lane.origin,[0,64,0]);assert.deepEqual(lane.direction,[1,0,0]);assert.equal(lane.mainStep,1);

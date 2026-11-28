@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { buildDistributionContext, canContinueWithoutHealing, compactDistributionPlan } from "./distribution-context.js";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { selectEarlyGameWork } from "./early-game.js";
 
 function warningEnvironmentKey(snapshot = {}) {
   const status = snapshot.status || {};
@@ -44,11 +45,26 @@ export function normalizeNativePlan(raw) {
   return { planId: `native-${randomUUID()}`, rationale: String(raw.rationale || ""), priorities: raw.priorities || [], tasks, createdAt: Date.now() };
 }
 export class NativeDistribution {
-  constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json" }) {
+  constructor({ provider, eventBus, memory, memoryArchive, inventoryBrief = null, progressLedger = null, filePath = "data/distribution-state.json", earlyGame = false }) {
     Object.assign(this, { provider, events: eventBus, memory, memoryArchive, inventoryBrief, progressLedger, filePath });this.debugHints = [];this.currentPlan = null;this.running = null;this.lastRunAt = 0;this.lastFailure = null;this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;this.workareaRetryAt = 0;this.workareaLastCompleted = null;this.workareaFailureKey = null;this.workareaFailureCount = 0;this.workareaBlocked = null;this.warningRetryAt = 0;this.warningFailureKey = null;this.warningFailureCount = 0;this.warningBlocked = null;this.saving = Promise.resolve();
     // Emergency scripts borrow the executor, but never own the ordinary
     // work continuation. Keep the interrupted resource job across restarts.
+    this.earlyGame = earlyGame;
+    this.localFailures = new Map();
+    let activeLocalAction = null;
     const emergency = data => ["tac", "death-recovery"].includes(data.source);
+    const rememberLocalFailure = data => {
+      if (!data.taskId?.startsWith("early-game-")) return;
+      const key = activeLocalAction?.id === data.taskId ? activeLocalAction.key : JSON.stringify(data.action);
+      this.localFailures.set(key, Date.now() + 45000);
+    };
+    this.events.on("action-start", ({ task, action }) => {
+      if (task?.id?.startsWith("early-game-") && activeLocalAction?.id !== task.id) {
+        activeLocalAction = { id: task.id, key: JSON.stringify(action) };
+      }
+    });
+    this.events.on("action-error", rememberLocalFailure);
+    this.events.on("action-warning", rememberLocalFailure);
     this.events.on("action-start", data => { if (!emergency(data) && data.task) { const index=data.actionIndex||0;this.continuingTask={...data.task,actions:(data.task.actions||[]).slice(index)};this.resumeExact=true;if(this.lastFailure&&this.lastFailure.taskId!==data.task.id)this.lastFailure=null;if(data.action?.type==="fishbone_mine")this.continuationProgress ||= {};this.persist(); } });
     this.events.on("action-progress", data => { if (data.action?.type === "fishbone_mine" && data.progress && ["fishbone_main", "fishbone_branch"].includes(data.progress.phase)) { this.continuationProgress = { ...this.continuationProgress, ...data.progress, direction: data.action.params?.direction || "z", updatedAt: Date.now() };this.persist(); } });
     this.events.on("action-error", data => { if (emergency(data)) return;this.lastFailure = { action: data.action, task: data.task || null, taskId: data.taskId || null, error: { code: data.error.code, message: data.error.message, details: data.error.details }, at: Date.now() };if(data.task)this.continuingTask={...data.task,actions:[data.action]};this.resumeExact=false;this.persist(); });
@@ -136,6 +152,18 @@ export class NativeDistribution {
   async replan(snapshot, { strategicPlan, execution, nativeState, queuedTasks = [], nextTask = false, repair = false } = {}) {
     if (this.running) return this.running;
     const hasAuthoritativeContinuation = Boolean(this.continuingTask && this.resumeExact);
+    if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation) {
+      for (const [key, until] of this.localFailures) if (until <= Date.now()) this.localFailures.delete(key);
+      const task = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()));
+      if (task) {
+        const plan = normalizeNativePlan({ rationale: task.title, priorities: [task.title], tasks: [{ ...task, id: "early-game" }] });
+        plan.localPolicy = true;
+        this.currentPlan = plan;
+        this.events.emit("distribution-output", { raw: plan, plan, context: { layer: "distribution", localPolicy: true } });
+        await this.persist();
+        return plan;
+      }
+    }
     if (this.warningRetryAt > Date.now() && !hasAuthoritativeContinuation && !repair) return { planId: `hold-warning-${this.warningFailureCount}`, rationale: "等待下一次修复分发", tasks: [], createdAt: Date.now(), noThink: true };
     if (this.warningBlocked) {
       const currentEnvironment = warningEnvironmentKey(snapshot);

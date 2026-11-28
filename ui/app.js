@@ -11,9 +11,10 @@ const launchInput = () => ({ username: $("#mc-username").value, password: $("#mc
 function renderSessionControls(state) {
   const session = state.supervisor?.session, running = Boolean(state.supervisor?.workerPid);
   const expired = Boolean(session && (!session.active || Date.now() >= session.deadline));
-  $("#session-state").textContent = !session ? "尚未设置运行窗口" : expired && running ? session.tokenBudget ? "预算窗口已到期，当前脚本继续运行" : "运行窗口已到期，当前脚本继续运行" : expired ? "运行窗口已结束" : running ? session.tokenBudget ? "本轮运行中" : "运行中 · Token 不限额" : "本轮已停止，可继续";
+  const budgetExpired = Boolean(expired && session?.tokenBudget);
+  $("#session-state").textContent = !session ? "尚未设置运行窗口" : budgetExpired && running ? "预算窗口已到期，当前脚本继续运行" : running ? session.tokenBudget ? "本轮运行中" : "运行中 · Token 不限额" : expired ? "记录窗口已结束" : "本轮已停止，可继续";
   const usageSummary = session?.tokenBudget ? `输入 ${Number(state.sessionBudget?.input || 0).toLocaleString()} / ${Number(session.tokenBudget.input).toLocaleString()} · 输出 ${Number(state.sessionBudget?.output || 0).toLocaleString()} / ${Number(session.tokenBudget.output).toLocaleString()}` : `Token 不限额 · 当前输入 ${Number(state.sessionBudget?.input || 0).toLocaleString()} · 输出 ${Number(state.sessionBudget?.output || 0).toLocaleString()}`;
-  $("#session-summary").textContent = !session ? "请填写运行时长和目标；Token 上限可选。" : `本轮截止 ${new Date(session.deadline).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间） · ${usageSummary}${expired && running ? "。新的模型请求已停；当前 C++ 脚本继续。请手动停止，或停止后开启新窗口。" : expired ? "。请使用“开启新一轮并启动”。" : "。继续或重启不会清零用量。"}`;
+  $("#session-summary").textContent = !session ? "请填写运行时长和目标。Token 上限可选。" : `记录截止 ${new Date(session.deadline).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间） · ${usageSummary}${budgetExpired && running ? "。新的模型请求已停，当前 C++ 脚本继续。" : budgetExpired ? "。请使用“开启新一轮并启动”。" : "。继续或重启会保留用量。"}`;
   const key = session?.startedAt || "none";
   if (sessionFormKey !== key) {
     sessionFormKey = key;
@@ -30,8 +31,8 @@ function renderSessionControls(state) {
   $("#session-output").disabled = unlimited;
   $("#session-input").required = !unlimited;
   $("#session-output").required = !unlimited;
-  $("#start-agent").disabled = controlBusy || expired;
-  $("#restart-agent").disabled = controlBusy || expired;
+  $("#start-agent").disabled = controlBusy || budgetExpired;
+  $("#restart-agent").disabled = controlBusy || budgetExpired;
   $("#stop-agent").disabled = controlBusy || !running;
   $("#new-session").disabled = controlBusy || running;
 }

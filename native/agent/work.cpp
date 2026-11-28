@@ -1,8 +1,8 @@
 #include "engine.hpp"
 namespace mc {
-static P direction(const J& p){auto d=p.value("direction",J("z"));if(d.is_array())return point(d);std::string s=d.is_string()?d.get<std::string>():"z";if(s=="x"||s=="east")return {1,0,0};if(s=="-x"||s=="west")return {-1,0,0};if(s=="-z"||s=="north")return {0,0,-1};if(s=="z"||s=="south")return {0,0,1};throw Failure("bad_args","方向须为 x/-x/z/-z 或水平单位向量");}
+
 static std::string dropFor(std::string n){if(n=="stone")return "cobblestone";if(n=="deepslate")return "cobbled_deepslate";if(n.rfind("deepslate_",0)==0)n=n.substr(10);if(n=="iron_ore")return "raw_iron";if(n=="gold_ore")return "raw_gold";if(n=="copper_ore")return "raw_copper";if(n=="coal_ore")return "coal";if(n=="diamond_ore")return "diamond";if(n=="redstone_ore")return "redstone";if(n=="lapis_ore")return "lapis_lazuli";if(n=="emerald_ore")return "emerald";if(n=="quartz_ore")return "quartz";return n;}
-static std::string entityItem(std::string n){if(n.rfind("minecraft:",0)==0)n=n.substr(10);auto x=n.rfind('x');if(x!=std::string::npos&&x+1<n.size()&&std::all_of(n.begin()+x+1,n.end(),[](unsigned char c){return std::isdigit(c);}))n=n.substr(0,x);return n;}
+
 static J inventoryBrief(const J& inv){
   auto countItem=[&](const std::string& item){int n=0;std::set<int> slots;auto addItem=[&](const J& x){if(!x.is_object()||name(x)!=item)return;int slot=x.value("slot",-1);if(slot<0||slots.insert(slot).second)n+=x.value("count",1);};for(const auto& x:inv.value("items",J::array()))addItem(x);for(auto key:{"held","offhand"})if(inv.contains(key))addItem(inv[key]);if(inv.contains("armor")&&inv["armor"].is_object())for(const auto& x:inv["armor"])addItem(x);return n;};
   auto best=[&](std::initializer_list<const char*> items){static const std::map<std::string,int> rank={{"wooden",1},{"golden",1},{"stone",2},{"iron",3},{"diamond",4},{"netherite",5}};std::string chosen="none";int level=0;for(auto raw:items){std::string item(raw);if(countItem(item)<1)continue;auto split=item.find('_');std::string tier=split==std::string::npos?item:item.substr(0,split);int r=rank.count(tier)?rank.at(tier):0;if(r>level){level=r;chosen=tier;}}return J{{"tier",chosen},{"level",level}};};
@@ -93,6 +93,7 @@ J Engine::gather(const J& p,bool wood){
   std::vector<std::string> types=wood?std::vector<std::string>{"oak_log","birch_log","spruce_log","jungle_log","acacia_log","dark_oak_log","mangrove_log","cherry_log","pale_oak_log"}:std::vector<std::string>{"iron_ore","deepslate_iron_ore"};
   if(p.contains("types"))types=p["types"].get<std::vector<std::string>>();if(types.empty()||types.size()>24)throw Failure("bad_args","采集种类数量不符");for(auto n:types)if(wood?!ends(n,"_log"):!ends(n,"_ore")&&!std::set<std::string>{"stone","cobblestone","deepslate","cobbled_deepslate"}.count(n))throw Failure("bad_args","采集脚本仅允许原木、矿石或明确指定的石料");
   int target=p.value("targetCount",wood?32:16);if(target<1||target>256)throw Failure("bad_args","背包总目标须在1到256之间");int radius=std::clamp(p.value("radius",24),4,64);int explore=std::clamp(p.value("exploreSteps",6),0,16);
+  const bool localSearch=p.value("localSearch",false);
   std::set<std::string> drops;for(auto n:types)drops.insert(dropFor(n));auto total=[&](){
     auto inv=inventory();int sum=0;bool room=false;
     auto inspect=[&](){sum=0;room=inv.value("empty_slots",1)>0;for(auto n:drops){sum+=count(inv,n);for(auto item:inv.value("items",J::array()))if(name(item)==n&&item.value("count",64)<64)room=true;}};inspect();
@@ -106,9 +107,20 @@ J Engine::gather(const J& p,bool wood){
     auto s=status();P feet=point(s["pos"]);auto found=api("findBlocks",{{"types",types},{"radius",radius},{"limit",64}});auto blocks=found.value("blocks",J::array());if(!blocks.is_array())throw Failure("protocol_error","带 types 的 find_blocks 必须返回方块列表");
     std::vector<J> candidates;for(auto b:blocks)if(b.contains("pos")&&!rejected.count(point(b["pos"]))&&!protectedAt(point(b["pos"])))candidates.push_back(b);
     std::sort(candidates.begin(),candidates.end(),[&](const J&a,const J&b){return distance(feet,point(a["pos"]))<distance(feet,point(b["pos"]));});bool worked=false;
+    int attempted=0;
     for(auto b:candidates){P pos=point(b["pos"]);try{
+      if(localSearch&&attempted++>=6)break;
       auto live=block(pos,true);if(std::find(types.begin(),types.end(),name(live))==types.end()){rejected.insert(pos);continue;}
-      approach(pos);tool(wood,name(live));dig(pos,true);mined++;worked=true;
+      if(ends(name(live),"_ore")){
+        tool(false,name(live));
+        if(!localSearch&&distance(feet,pos)>8.5)approach(pos);
+        harvestOre(pos);
+      }else{
+        approach(pos,localSearch);
+        tool(false,name(live));
+        dig(pos,true,false,false);
+      }
+      mined++;worked=true;
       current=total();perBlock=perBlock*.6+(clockms()-lastDig)*.4;lastDig=clockms();
       // Pickup is an API-side action; if the item fell below, visit a verified
       // standing cell beside it rather than declaring block removal success.
@@ -117,13 +129,13 @@ J Engine::gather(const J& p,bool wood){
     }catch(const Failure&e){if(!recoverable(e))throw;rejected.insert(pos);failures.push_back({{"pos",jp(pos)},{"code",e.code}});if(failures.size()>8)failures.erase(failures.begin());}}
     if(worked)continue;
     if(explored++>=explore)throw Failure("resource_unavailable","目标资源不可安全触及；已停止局部探索",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"rejected",failures}});
-    bool moved=false;for(auto v:dirs){P q=add(feet,{v[0]*9,0,v[2]*9});if(visited.count(q)||distance(q,origin)>48)continue;visited.insert(q);if(!stand(q))continue;try{navigate(q);moved=true;break;}catch(const Failure&e){if(!recoverable(e))throw;}}
-    if(!moved)throw Failure("resource_unavailable","没有目标资源或安全的中距探索位置",{{"currentCount",current},{"mined",mined},{"rejected",failures}});
+    if(!exploreResourceGround(origin,visited))throw Failure("resource_unavailable","没有目标资源或安全的中距探索位置",{{"currentCount",current},{"mined",mined},{"rejected",failures}});
   }
   progress("finished",{{"currentCount",current},{"targetCount",target},{"mined",mined},{"remainingMs",0}});return {{"currentCount",current},{"targetCount",target},{"mined",mined}};
 }
 J Engine::fishbone(const J& p){
-  const bool avoidCaves=p.value("avoidCaves",false)&&!hasIronArmor(inventory());
+  const bool canExploreCaves=hasIronArmor(inventory());
+  const bool avoidCaves=p.value("avoidCaves",false)&&!canExploreCaves;
   const std::set<std::string> allowedStops={"lane_complete","danger","no_tool","inventory_full"};std::set<std::string> stopWhen={"lane_complete","danger","no_tool","inventory_full"};
   if(p.contains("stopWhen")){if(!p["stopWhen"].is_array()||p["stopWhen"].empty())throw Failure("bad_args","stopWhen 必须是非空退出条件数组");stopWhen.clear();for(const auto& x:p["stopWhen"]){if(!x.is_string()||!allowedStops.count(x.get<std::string>()))throw Failure("bad_args","鱼骨退出条件只支持 lane_complete/danger/no_tool/inventory_full");stopWhen.insert(x.get<std::string>());}stopWhen.insert("danger");stopWhen.insert("no_tool");stopWhen.insert("inventory_full");}
   auto initialStatus=status(false);P origin=point(initialStatus["pos"]),v{};std::string lane=p.value("laneId",p.value("anchor",std::string("1"))),label="fishbone:"+lane;int length=std::clamp(p.value("length",512),1,512),branch=std::clamp(p.value("branchLength",8),1,32),every=std::clamp(p.value("branchEvery",3),2,10),startDug=blocksDug,done=0;std::string stopReason;
@@ -180,7 +192,7 @@ J Engine::fishbone(const J& p){
   auto timedProgress=[&](std::string phase,J fields){int mainLength=saved.value("mainFinished",false)?mainStep:length;fields["workCompleted"]=std::max(0,completedWork()-initialWork);fields["workTotal"]=std::max(0,mainLength+2*(mainLength/every)*branch-initialWork);progress(phase,fields);};
   timedProgress("fishbone_layout",{{"laneId",lane},{"origin",jp(origin)},{"end",jp(mainEnd)}});
   auto exploreDetour=[&](P checkpoint){
-    if(avoidCaves)return;
+    if(!canExploreCaves)return;
     exploreMiningCave(checkpoint,saved["caveDetour"],"fishbone:"+lane);
   };
   if(saved.contains("caveDetour")&&saved["caveDetour"].is_object()&&saved["caveDetour"].value("active",false))exploreDetour(point(saved["caveDetour"]["checkpoint"]));
@@ -296,158 +308,6 @@ J Engine::fishbone(const J& p){
   }
   P endpoint=saved.contains("lastPos")?point(saved["lastPos"]):mainEnd;if(stopReason=="target_reached")restoreMiningPosition(endpoint);state["anchors"][label+":origin"]={{"pos",jp(origin)},{"dimension",dimension},{"verifiedAt",wallms()}};state["anchors"][label+":end"]={{"pos",jp(mainEnd)},{"dimension",dimension},{"verifiedAt",wallms()}};saved["lastPos"]=jp(endpoint);const bool laneComplete=saved.value("mainFinished",false)&&saved.value("branchHub",branchHub)>mainStep;if(laneComplete)saved["phase"]="complete";save();if(stopReason.empty())stopReason=laneComplete?"lane_complete":"resume_required";return {{"laneId",lane},{"completed",done},{"origin",jp(origin)},{"mainEnd",jp(mainEnd)},{"currentPos",jp(endpoint)},{"oresCollected",oreMined()},{"targetReached",laneComplete},{"stopReason",stopReason},{"route",saved}};
 }
-J Engine::buildWorkarea(const J& p){
-  P origin=point(status()["pos"]);if(p.contains("entrance")){navigate(point(p["entrance"]));origin=point(status()["pos"]);}P preferred=direction(p);std::string label=p.value("name",std::string("家"));
-  // Keep a single construction site per name. A navigation/API warning must
-  // resume this exact geometry instead of selecting a fresh wall.
-  if(state["workareaBuilds"].contains(label)&&state["workareaBuilds"][label].value("complete",false)){
-    for(auto& area:state["workareas"])if(area.value("name",std::string())==label&&area.value("dimension",std::string())==dimension)return area;
-  }
-  auto walls=api("findBlocks",{{"types",J::array({"stone","deepslate","dirt","grass_block","cobblestone","cobbled_deepslate","tuff","granite","diorite","andesite","netherrack","calcite"})},{"radius",16},{"limit",64}}).value("blocks",J::array());
-  std::vector<std::pair<P,P>> candidates;std::set<std::string> seen;
-  for(auto wall:walls){if(!wall.contains("pos"))continue;P face=point(wall["pos"]);for(P d:dirs){P start=add(face,{-d[0],0,-d[2]});if(distance(origin,start)>12)continue;std::string key=jp(start).dump()+jp(d).dump();if(seen.insert(key).second)candidates.push_back({start,d});}}
-  std::stable_sort(candidates.begin(),candidates.end(),[&](const auto&a,const auto&b){auto score=[&](const auto&c){P d=c.second;return distance(origin,c.first)+(d==preferred?0:0.25);};return score(a)<score(b);});
-  if(candidates.size()>8)candidates.resize(8);
-  struct Site{P start;P direction;int blocks;};std::vector<Site> sites;J rejected=J::array();
-  for(const auto& candidate:candidates){P s=candidate.first,d=candidate.second;std::vector<P> volume;for(int a=1;a<=5;a++)for(int b=-2;b<=2;b++){P q=add(s,{d[0]*a+(-d[2])*b,0,d[2]*a+d[0]*b});for(int y=-1;y<=2;y++)volume.push_back(add(q,{0,y,0}));}observe(volume,true);
-    bool ok=true;int solids=0,dug=0;std::string reason;
-    if(!stand(s)){ok=false;reason="洞口没有已确认的站立空间";}
-    for(int a=1;a<=5&&ok;a++)for(int b=-2;b<=2&&ok;b++){
-      P q=add(s,{d[0]*a+(-d[2])*b,0,d[2]*a+d[0]*b});auto floor=block(add(q,{0,-1,0}));if(!support(floor)){ok=false;reason="洞室地面缺少连续支撑";break;}
-      for(int y=0;y<2;y++){P c=add(q,{0,y,0});auto z=block(c);if(protectedAt(c)||(!air(z)&&(!terrain(z)||important(z)||!z.value("diggable",true)))){ok=false;reason="洞室内含保护区或不可安全开挖的方块";break;}if(!air(z)){dug++;if(a<=2)solids++;}}
-      auto roof=block(add(q,{0,2,0}));if(!terrain(roof)||important(roof)){ok=false;reason="岩壁上方没有天然顶板";break;}
-    }
-    if(ok&&solids<8){ok=false;reason="候选点不是足够完整的天然岩壁";}
-    if(ok)sites.push_back({s,d,dug});
-    else if(rejected.size()<8)rejected.push_back({{"start",jp(s)},{"direction",jp(d)},{"reason",reason}});
-  }
-  const bool hasSavedBuild=state["workareaBuilds"].contains(label)&&state["workareaBuilds"][label].is_object()&&state["workareaBuilds"][label].contains("start");
-  if(sites.empty()&&!hasSavedBuild)return {{"warning",true},{"code","workarea_site_unavailable"},{"message","附近未发现可安全开凿的天然岩壁；保持当前位置，请改选路线或之后重试"},{"rejected",rejected}};
-  // Candidate wall, two-block room, support, overhead cover, and materials
-  // are all checked before the first terrain-changing API call.
-  auto inv=inventory();
-  J required={{"crafting_table",1},{"furnace",1},{"chest",1}},missing=J::array(),needs=J::object();for(auto it=required.begin();it!=required.end();++it){std::string item=it.key();if(count(inv,item)>=1)continue;J recipe=recipes(item,1,inv);if(!recipe["missing"].empty()){missing.push_back({{"item",item},{"missing",recipe["missing"]}});continue;}for(auto r=recipe["needs"].begin();r!=recipe["needs"].end();++r)needs[r.key()]=needs.value(r.key(),0)+r.value().get<int>();}
-  for(auto it=needs.begin();it!=needs.end();++it){int have=count(inv,it.key()),need=it.value().get<int>();if(have<need)missing.push_back({{"item",it.key()},{"need",need},{"available",have}});}if(!missing.empty())return {{"warning",true},{"code","workarea_materials_missing"},{"message","找到安全岩壁，但设施材料不足；尚未开挖"},{"missing",missing}};
-  P start{},v{};int solidToDig=0;bool selected=false;
-  if(state["workareaBuilds"].contains(label)&&state["workareaBuilds"][label].is_object()&&!state["workareaBuilds"][label].value("complete",false)){
-    auto& saved=state["workareaBuilds"][label];
-    if(saved.value("dimension",dimension)==dimension&&saved.contains("start")&&saved.contains("direction")){start=point(saved["start"]);v=point(saved["direction"]);solidToDig=saved.value("blocks",0);selected=true;}
-  }
-  if(!selected)for(const auto& site:sites){try{navigate(site.start,false);start=site.start;v=site.direction;solidToDig=site.blocks;selected=true;break;}catch(const Failure&e){if(e.code!="path_not_found"&&e.code!="navigation_failed"&&e.code!="unreachable"&&e.code!="no_path"&&e.code!="stalled")throw;if(rejected.size()<16)rejected.push_back({{"start",jp(site.start)},{"direction",jp(site.direction)},{"reason",e.what()},{"code",e.code}});}}
-  if(!selected&&state["workareaBuilds"].contains(label)){
-    auto& saved=state["workareaBuilds"][label];
-    if(saved.contains("start")&&saved.contains("direction")){start=point(saved["start"]);v=point(saved["direction"]);solidToDig=saved.value("blocks",0);selected=true;}
-  }
-  if(!selected)return {{"warning",true},{"code","workarea_site_unreachable"},{"message","附近岩壁结构合格，但洞口均无法安全到达；尚未开挖"},{"rejected",rejected}};
-  if(solidToDig>0&&count(inv,"wooden_pickaxe")==0&&count(inv,"stone_pickaxe")==0&&count(inv,"iron_pickaxe")==0&&count(inv,"diamond_pickaxe")==0&&count(inv,"netherite_pickaxe")==0)return {{"warning",true},{"code","workarea_missing_tool"},{"message","找到可达的安全岩壁，但缺少镐；尚未开挖"},{"start",jp(start)},{"blocksToDig",solidToDig}};
-  P side={-v[2],0,v[0]};
-  auto& build=state["workareaBuilds"][label];
-  if(!build.is_object()||build.value("complete",false)||!build.contains("start")){build={{"name",label},{"dimension",dimension},{"start",jp(start)},{"direction",jp(v)},{"blocks",solidToDig},{"completed",0},{"phase","excavate"},{"complete",false}};save();}
-  int done=std::clamp(build.value("completed",0),0,25);
-  for(int a=1;a<=5;a++){
-    P center=add(start,{v[0]*a,0,v[2]*a});
-    try{corridor(center,"",true);int column=0;for(int b:{-1,-2,0,1,2}){int cell=(a-1)*5+column++;if(cell<done)continue;P q=add(center,{side[0]*b,0,side[2]*b});corridor(q,"",true);done=cell+1;build["completed"]=done;save();progress("build_workarea",{{"completed",done},{"total",25},{"resume",true}});}corridor(center,"",true);}
-    catch(const Failure&e){if(recoverable(e)){build["completed"]=done;build["lastError"]={{"code",e.code},{"message",e.what()}};save();return {{"warning",true},{"code","workarea_incomplete"},{"message","工作区施工暂时受阻，保留原位置并从断点继续"},{"completed",done},{"total",25},{"resume",true},{"error",e.code}};}throw;}
-  }
-  std::vector<P> volume;for(int a=1;a<=5;a++)for(int b=-2;b<=2;b++)for(int y=-1;y<=2;y++)volume.push_back(add(start,{v[0]*a+side[0]*b,y,v[2]*a+side[2]*b}));P lo=volume.front(),hi=lo;for(P q:volume)for(int i=0;i<3;i++){lo[i]=std::min(lo[i],q[i]);hi[i]=std::max(hi[i],q[i]);}observe(volume,true);for(int a=1;a<=5;a++)for(int b=-2;b<=2;b++){P q=add(start,{v[0]*a+side[0]*b,0,v[2]*a+side[2]*b});safeStand(q);if(!air(block(add(q,{0,1,0})))||!terrain(block(add(q,{0,2,0}))))throw Failure("unsafe_workarea","洞室两格净空或顶板复核失败");}
-  P home=add(start,{v[0]*2,0,v[2]*2});J area={{"name",label},{"dimension",dimension},{"min",jp(lo)},{"max",jp(hi)},{"facilities",J::object()},{"createdAt",wallms()}};state["workareas"].push_back(area);build["phase"]="facilities";save();navigate(home);anchor({{"name",label}});
-  // Protection is committed before installing valuable facilities. A partial
-  // furniture failure leaves the finished chamber protected and recoverable.
-  int n=0;for(std::string kind:{"crafting_table","furnace","chest"}){if(state["workareas"].back()["facilities"].contains(kind)){n++;continue;}if(count(inventory(),kind)<1)craft(kind,1);std::vector<P> spots;for(int a:{1,2,3,4})for(int b:{-2,-1,0,1,2})spots.push_back(add(start,{v[0]*a+side[0]*b,0,v[2]*a+side[2]*b}));bool placed=false;for(P q:spots){if(!air(block(q,true)))continue;try{approach(q);place(q,kind);state["workareas"].back()["facilities"][kind]=jp(q);save();placed=true;break;}catch(const Failure&e){if(e.code=="dead"||e.code=="survival_priority")throw;}}if(!placed)return {{"warning",true},{"code","workarea_incomplete"},{"message","工作区已开凿，但设施位置暂时不可放置；保留现场后继续"},{"completed",25},{"total",25},{"resume",true}};n++;}
-  build["phase"]="complete";build["complete"]=true;save();navigate(home);return state["workareas"].back();
-}
-
-J Engine::buildBase(const J& p){
-  P feet=point(status()["pos"]);
-  std::string label=p.value("name",std::string("临时基地"));if(label.empty())throw Failure("bad_args","基地需要名称");
-  if(state["baseBuilds"].contains(label)&&state["baseBuilds"][label].value("complete",false)){
-    for(auto& area:state["workareas"])if(area.value("name",std::string())==label&&area.value("dimension",std::string())==dimension&&area.contains("exit")&&area.contains("entrance")){
-      P door=point(area["entrance"]);if(stand(point(area["exit"]))&&air(block(door,true))&&air(block(add(door,{0,1,0}),true)))return area;
-    }
-    if(state["baseBuilds"][label].value("dimension",std::string())==dimension){state["baseBuilds"][label]["complete"]=false;state["baseBuilds"][label]["phase"]="facilities";save();}
-  }
-  auto& build=state["baseBuilds"][label];
-  const bool fresh=!build.is_object()||build.value("dimension",std::string())!=dimension||!build.contains("center");
-  int width=std::clamp(p.value("width",5),3,9),depth=std::clamp(p.value("depth",5),3,9),wallHeight=std::clamp(p.value("wallHeight",3),2,5);
-  std::string material=p.value("material",std::string());
-  std::string style=p.value("style",std::string("plain"));
-  if(!fresh){feet=point(build["center"]);width=build.value("width",width);depth=build.value("depth",depth);wallHeight=build.value("wallHeight",wallHeight);material=build.value("material",material);style=build.value("style",style);}
-  else if(p.contains("center")){navigate(point(p["center"]));feet=point(status()["pos"]);}
-  if(width%2==0||depth%2==0)throw Failure("bad_args","基地宽度和深度必须为奇数，便于保留中心落脚点");
-  const int floorY=fresh?feet[1]-1:build.value("floorY",feet[1]-1),halfW=width/2,halfD=depth/2;
-  if(material.empty())material=filler();else material=entityItem(material);
-  auto inv=inventory();const int perimeter=2*(width+depth)-4,decoration=style=="cottage"?width:0,need=width*depth+perimeter*wallHeight+width*depth+decoration;
-  if(fresh&&count(inv,material)<need)return {{"warning",true},{"code","base_materials_missing"},{"message","火柴盒基地需要更多建筑方块；尚未清空施工区"},{"material",material},{"need",need},{"available",count(inv,material)}};
-  if(fresh){build={{"name",label},{"dimension",dimension},{"center",jp(feet)},{"floorY",floorY},{"width",width},{"depth",depth},{"wallHeight",wallHeight},{"material",material},{"style",style},{"phase","clear"},{"complete",false}};save();}
-  P center=feet;const auto cell=[&](int dx,int dy,int dz){return P{center[0]+dx,floorY+dy,center[2]+dz};};
-  if(!fresh&&point(status()["pos"])!=center)navigate(center,false);
-  P exitDir=build.contains("exitDir")?point(build["exitDir"]):direction(p);
-  if(!build.contains("exitDir")){
-    // Prefer a doorway opening onto an existing corridor, preserving the
-    // arrival topology instead of sealing all four perimeter walls.
-    for(auto d:dirs){int span=d[0]?halfW:halfD;P outside=add(center,{d[0]*(span+1),0,d[2]*(span+1)});if(stand(outside)){exitDir=d;break;}}
-    build["exitDir"]=jp(exitDir);save();
-  }
-  const int exitSpan=exitDir[0]?halfW:halfD;
-  P doorway=add(center,{exitDir[0]*exitSpan,0,exitDir[2]*exitSpan}),outside=add(doorway,exitDir);
-  auto doorRoute=[&](P q){if(q[1]!=center[1]&&q[1]!=center[1]+1)return false;for(int i=1;i<=exitSpan+1;i++)if(q[0]==center[0]+exitDir[0]*i&&q[2]==center[2]+exitDir[2]*i)return true;return false;};
-  auto isEdge=[&](int x,int z){return std::abs(x)==halfW||std::abs(z)==halfD;};
-  // First make the full construction volume safe to occupy. Existing
-  // terrain is removed one cell at a time; important blocks are rejected by
-  // Engine::dig instead of being silently overwritten.
-  if(build.value("phase",std::string("clear"))=="clear"){
-    for(int y=1;y<=wallHeight;y++)for(int x=-halfW;x<=halfW;x++)for(int z=-halfD;z<=halfD;z++){
-      P q=cell(x,y,z);if(q==center||q==add(center,{0,1,0}))continue;auto b=block(q,true);if(!air(b)){if(important(b))continue;dig(q,true,false,false);}
-    }
-    build["phase"]="floor";save();progress("build_base",{{"stage","clear"},{"width",width},{"depth",depth}});
-  }
-  // Keep a two-block doorway and one verified exterior landing. This also
-  // repairs an interrupted old shell whose wall stage sealed its entrance.
-  for(P floor:{add(doorway,{0,-1,0}),add(outside,{0,-1,0})})if(!support(block(floor,true))){if(!air(block(floor)))throw Failure("unsafe_navigation","基地门外落脚处有液体或非实体障碍");place(floor,material);}
-  for(P q:{add(doorway,{0,1,0}),doorway,add(outside,{0,1,0}),outside})if(!air(block(q,true))){
-    tool(false,name(block(q)));
-    // Only the exact doorway of this recorded shell can be repaired through
-    // workarea protection. No model parameter can enable general base mining.
-    if(q==doorway||q==add(doorway,{0,1,0}))doorwayRepairs.insert(q);
-    try{dig(q,true,false,false);}catch(...){doorwayRepairs.erase(q);throw;}doorwayRepairs.erase(q);
-  }
-  build["entrance"]=jp(doorway);build["exit"]=jp(outside);save();
-  if(build.value("phase",std::string())=="floor"){
-    for(int x=-halfW;x<=halfW;x++)for(int z=-halfD;z<=halfD;z++){P q=cell(x,0,z);if(air(block(q,true)))place(q,material);}
-    build["phase"]="walls";save();progress("build_base",{{"stage","floor"},{"width",width},{"depth",depth}});
-  }
-  if(build.value("phase",std::string())=="walls"){
-    auto windowOpening=[&](int x,int y,int z){return style=="cottage"&&y==2&&((std::abs(x)==halfW&&z==0)||(std::abs(z)==halfD&&x==0));};
-    for(int y=1;y<=wallHeight;y++)for(int x=-halfW;x<=halfW;x++)for(int z=-halfD;z<=halfD;z++)if(isEdge(x,z)){P q=cell(x,y,z);if(!doorRoute(q)&&!windowOpening(x,y,z)&&air(block(q,true)))place(q,material);}
-    build["phase"]="roof";save();progress("build_base",{{"stage","walls"},{"width",width},{"depth",depth}});
-  }
-  if(build.value("phase",std::string())=="roof"){
-    // Build the roof from the outer ring toward the centre so each placement
-    // has a confirmed adjacent support block.
-    for(int ring=0;ring<=std::max(halfW,halfD);ring++)for(int x=-halfW;x<=halfW;x++)for(int z=-halfD;z<=halfD;z++)if(std::max(std::abs(x),std::abs(z))==std::max(halfW,halfD)-ring){P q=cell(x,wallHeight,z);if(air(block(q,true)))place(q,material);}
-    if(style=="cottage"){
-      for(int x=-halfW;x<=halfW;x++){P q=cell(x,wallHeight+1,0);if(air(block(q,true)))place(q,material);}
-      std::string glass=count(inventory(),"glass_pane")>0?"glass_pane":count(inventory(),"glass")>0?"glass":"";
-      if(!glass.empty())for(P q:{cell(-halfW,2,0),cell(halfW,2,0),cell(0,2,-halfD),cell(0,2,halfD)})if(air(block(q,true))&&count(inventory(),glass)>0)place(q,glass);
-    }
-    build["phase"]="facilities";save();progress("build_base",{{"stage","roof"},{"width",width},{"depth",depth}});
-  }
-  if(build.value("phase",std::string())=="facilities"){
-    std::vector<P> spots;for(int z=-halfD+1;z<=halfD-1;z++)for(int x=-halfW+1;x<=halfW-1;x++)spots.push_back(cell(x,1,z));
-    for(std::string kind:{"crafting_table","furnace","chest"}){
-      bool present=build.contains(std::string("facility_")+kind);for(auto& a:state["workareas"]){if(a.value("name",std::string())==label&&a.value("facilities",J::object()).contains(kind)){present=true;break;}}
-      if(present)continue;if(count(inventory(),kind)<1)craft(kind,1);
-      bool placed=false;P placedPos{};for(P q:spots){if(q==center||q==add(center,{0,1,0})||doorRoute(q)||!air(block(q,true)))continue;try{approach(q);place(q,kind);placed=true;placedPos=q;break;}catch(const Failure&e){if(e.code=="dead"||e.code=="survival_priority")throw;}}
-      if(!placed)return {{"warning",true},{"code","base_incomplete"},{"message","基地外壳已完成，但设施暂时无法放置；保留现场后继续"},{"facility",kind}};
-      build["facility_"+kind]=jp(placedPos);save();
-    }
-    P lo{center[0]-halfW,floorY,center[2]-halfD},hi{center[0]+halfW,floorY+wallHeight,center[2]+halfD};
-    J area={{"name",label},{"dimension",dimension},{"min",jp(lo)},{"max",jp(hi)},{"facilities",J::object()},{"entrance",jp(doorway)},{"exit",jp(outside)},{"createdAt",wallms()}};
-    for(auto kind:{"crafting_table","furnace","chest"})if(build.contains(std::string("facility_")+kind))area["facilities"][kind]=build[std::string("facility_")+kind];
-    bool updated=false;for(auto& old:state["workareas"])if(old.value("name",std::string())==label&&old.value("dimension",std::string())==dimension){old=area;updated=true;break;}if(!updated)state["workareas"].push_back(area);build["phase"]="complete";build["complete"]=true;save();navigate(center,false);anchor({{"name",label},{"pos",jp(center)}});return area;
-  }
-  return state["workareas"].back();
-}
 J Engine::run(std::string job,const J& p){
   if(!p.is_object())throw Failure("bad_args","脚本参数必须为对象");progress("starting",{{"job",job}});
   if(job=="inventory_brief")return inventoryBrief(p.value("inventory",J::object()));
@@ -465,7 +325,7 @@ J Engine::run(std::string job,const J& p){
   if(job=="staircase_up"||job=="staircase_down"){
     bool up=job=="staircase_up";int steps=p.value("steps",8);P v=direction(p);
     const bool allowOpen=p.value("allowOpenSpace",true)||hasIronArmor(inventory());
-    staircase(up,steps,v,p.value("material",std::string()),allowOpen);return {{"pos",status()["pos"]},{"direct",false}};
+    staircase(up,steps,v,p.value("material",std::string()),allowOpen,up?0:std::clamp(p.value("ironTarget",0),0,3));return {{"pos",status()["pos"]},{"direct",false}};
   }
   if(job=="bridge_to"){bridge(point(p.at("target")),p.value("material",std::string()));return {{"pos",status()["pos"]}};}
   if(job=="place"){std::string item=p.value("item",std::string());if(item.empty()||!p.contains("pos"))throw Failure("bad_args","place 需要 item 和 pos");P target=point(p["pos"]);if(item=="chest"||item=="furnace"||item=="crafting_table")target=placeFacility(item,target);else place(target,item);return {{"placed",item},{"pos",jp(target)}};}

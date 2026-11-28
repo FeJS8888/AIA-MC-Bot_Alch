@@ -93,7 +93,19 @@ void Engine::navigate(P goal,bool construct){
     std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){if(a==wanted)return b!=wanted;if(b==wanted)return false;auto score=[&](P p){return std::abs(p[1]-wanted[1])*4+std::abs(distance(start,p)-9.0);};return score(a)<score(b);});
     std::vector<P> landing;for(P p:candidates)if(distance(start,p)<=9.5&&distance(p,goal)<dis){landing.push_back(add(p,{0,-1,0}));landing.push_back(p);landing.push_back(add(p,{0,1,0}));}observe(landing);
     bool moved=false;P chosen=wanted;
-    for(P p:candidates){if(distance(start,p)>9.5||distance(p,goal)>=distance(start,goal)||!stand(p))continue;chosen=p;try{start=rawMove(p,true,start);moved=true;break;}catch(const Failure& e){if(e.code!="path_not_found"&&e.code!="navigation_failed"&&e.code!="unreachable"&&e.code!="stalled"&&e.code!="no_path")throw;P actual=point(status()["pos"]);if(actual!=start){start=actual;moved=true;break;}break;}}
+    int attempts=0;
+    for(P p:candidates){
+      if(distance(start,p)>9.5||distance(p,goal)>=distance(start,goal)||!stand(p))continue;
+      if(attempts++>=3)break;
+      if(attempts==1)chosen=p;
+      try{start=rawMove(p,true,start);moved=true;break;}
+      catch(const Failure& e){
+        if(e.code!="path_not_found"&&e.code!="navigation_failed"&&e.code!="unreachable"&&e.code!="stalled"&&e.code!="no_path")throw;
+        P actual=point(status()["pos"]);
+        if(distance(actual,goal)<dis){start=actual;moved=true;break;}
+        if(actual!=start)throw Failure("navigation_failed","寻路偏离目标，已保留实际落点",{{"pos",jp(actual)},{"target",jp(goal)}});
+      }
+    }
     if(!moved){
       if(construct){if(goal[1]!=start[1]){P v=std::abs(goal[0]-start[0])>=std::abs(goal[2]-start[2])?P{goal[0]>=start[0]?1:-1,0,0}:P{0,0,goal[2]>=start[2]?1:-1};staircase(goal[1]>start[1],std::min(2,std::abs(goal[1]-start[1])),v);}else corridor(wanted);}
       else {auto path=localPath(start,chosen);if(path.empty())throw Failure("path_not_found","中距移动无合法路线，需改变路线或允许最小施工",{{"target",jp(goal)},{"segment",jp(wanted)}});for(size_t i=0;i<path.size();){size_t j=i;while(j+1<path.size()&&distance(start,path[j+1])<=9.5)j++;start=rawMove(path[j],true,start);i=j+1;}}
@@ -106,17 +118,37 @@ void Engine::navigate(P goal,bool construct){
   }
   J route=J::array();for(auto p:recorded)route.push_back(jp(p));state["routes"][dimension+":"+jp(recorded.front()).dump()+"=>"+jp(goal).dump()]={{"points",route},{"dimension",dimension},{"verifiedAt",wallms()}};save();
 }
-void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpenSpace){
+void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpenSpace,int ironTarget){
   if(std::abs(v[0])+std::abs(v[2])!=1||v[1]!=0||steps<1||steps>64)throw Failure("bad_args","阶梯需水平轴方向与1到64级数量");
   const bool caveMode=!exploringCave&&hasIronArmor(inventory());
   if(caveMode&&state.contains("constructionCaveDetour")&&state["constructionCaveDetour"].is_object()&&state["constructionCaveDetour"].value("active",false))exploreMiningCave(point(state["constructionCaveDetour"]["checkpoint"]),state["constructionCaveDetour"],up?"staircase_up":"staircase_down");
   P feet=point(status()["pos"]),start=feet;
   int oresCollected=0,backfilled=0,lastScanStep=0;
   const int oreScanStride=3;
+  const auto scan=[&](P q,std::vector<P>& harvested){
+    sweepVisibleOres(q,&harvested,ironTarget>0?2:128,ironTarget>0);
+  };
+  const auto walkStep=[&](P destination,P origin){
+    try{return rawMove(destination,up);}
+    catch(const Failure& e){
+      if(up||(e.code!="path_not_found"&&e.code!="navigation_failed")||destination[1]!=origin[1]-1||distance(destination,origin)>1.5)throw;
+      auto current=status();
+      if(point(current["pos"])!=origin||current.value("in_water",false)||!current.value("on_ground",false))throw;
+      observe({add(destination,{0,-1,0}),destination,add(destination,{0,1,0}),add(origin,{0,2,0})},true);
+      if(!stand(destination)||!passable(block(add(origin,{0,2,0}))))throw;
+      const double dx=destination[0]+0.5-current["pos"][0].get<double>();
+      const double dz=destination[2]+0.5-current["pos"][2].get<double>();
+      api("control",{{"forward",true},{"yaw",std::atan2(-dx,-dz)},{"ms",std::clamp(int(std::hypot(dx,dz)*235),150,360)}});
+      const P arrived=point(status()["pos"]);
+      if(arrived!=destination)throw;
+      progress("stair_step_control",{{"pos",jp(arrived)}});
+      return arrived;
+    }
+  };
   if(caveMode)exploreMiningCave(feet,state["constructionCaveDetour"],up?"staircase_up":"staircase_down");
   for(int n=0;n<steps;n++){
     std::vector<P> harvested;
-    if(n==0){sweepVisibleOres(feet,&harvested);feet=point(status()["pos"]);}
+    if(n==0){scan(feet,harvested);feet=point(status()["pos"]);}
     const int dugBeforeStep=blocksDug;
     P next=add(feet,{v[0],up?1:-1,v[2]});P ground=add(next,{0,-1,0});
     if(up&&material.empty()&&!support(block(ground,true))){
@@ -141,7 +173,8 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     }
     std::vector<P> clear{add(feet,{0,2,0})};for(int dy=2;dy>=0;dy--)clear.push_back(add(next,{0,dy,0}));
     std::vector<P> landing=clear;landing.push_back(ground);observe(landing,true);
-    if(!up){
+    if(!up&&liquid(block(ground)))throw Failure("unsafe_navigation","下一级落脚点下方有液体，换方向绕行",{{"pos",jp(ground)}});
+    if(!up&&std::any_of(clear.begin(),clear.end(),[&](P q){const auto n=name(block(q));return ends(n,"_ore")||n=="obsidian";})){
       auto currentInventory=inventory();const bool hasPickaxe=count(currentInventory,"wooden_pickaxe")+count(currentInventory,"stone_pickaxe")+count(currentInventory,"iron_pickaxe")+count(currentInventory,"diamond_pickaxe")+count(currentInventory,"netherite_pickaxe")>0;
       const bool blockedByUnmineableOre=!hasPickaxe&&std::any_of(clear.begin(),clear.end(),[&](P q){auto b=block(q);return ends(name(b),"_ore")||name(b)=="obsidian";});
       if(blockedByUnmineableOre){
@@ -159,7 +192,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
         if(!rerouted)throw Failure("ore_blocks_descent","当前楼梯被无法徒手采集的矿物挡住，邻近方位也没有安全落脚点",{{"pos",jp(feet)}});
       }
     }
-    bool existing=support(block(ground));for(P q:clear)if(!air(block(q)))existing=false;
+    bool existing=support(block(ground));for(P q:clear)if(!passable(block(q)))existing=false;
     if(!existing&&!allowOpenSpace&&exposedAhead(next,v))throw Failure("open_space_ahead","阶梯下一高度的新开挖位置连通到未确认的开放空间，停止继续挖掘",{{"pos",jp(next)}});
 
     // Existing stairs are traversed in medium legs (six steps ~= 8.5 blocks),
@@ -168,22 +201,32 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
       int leg=1;std::vector<P> ahead;
       for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});for(int y=-1;y<=2;y++)ahead.push_back(add(q,{0,y,0}));}observe(ahead,true);
       for(int i=2;i<=std::min(6,steps-n);i++){P q=add(feet,{v[0]*i,(up?1:-1)*i,v[2]*i});if(!stand(q)||!air(block(add(q,{0,2,0}))))break;leg=i;}
-      next=add(feet,{v[0]*leg,(up?1:-1)*leg,v[2]*leg});feet=rawMove(next,up);n+=leg-1;
+      next=add(feet,{v[0]*leg,(up?1:-1)*leg,v[2]*leg});feet=walkStep(next,feet);n+=leg-1;
     }else{
-    for(P p:clear){auto b=block(p);if(!air(b)&&(!terrain(b)||important(b)||!b.value("diggable",true)||protectedAt(p)))throw Failure("unsafe_navigation","阶梯净空无法安全清理",{{"pos",jp(p)},{"block",b}});}
+    for(P p:clear){
+      const auto b=block(p);
+      const bool removable=terrain(b)||ends(name(b),"_log")||ends(name(b),"_leaves");
+      if(!passable(b)&&(!removable||important(b)||!b.value("diggable",true)||protectedAt(p)))
+        throw Failure("unsafe_navigation","阶梯净空无法安全清理",{{"pos",jp(p)},{"block",b}});
+    }
     if(up&&!support(block(ground,true))){
       if(material.empty())throw Failure("natural_ascent_blocked","上行楼梯没有天然支撑面；不为寻找垫脚石而中断当前路线",{{"pos",jp(feet)},{"target",jp(next)}});
       place(ground,material);
     }
     // Ordinary rubble is picked up while walking the new stair. API collect
     // performs its own pathfinding and can leave this step before it is ready.
-    for(P p:clear){auto obstacle=block(p);if(!air(obstacle)){tool(false,name(obstacle));dig(p,false,false,false);}}
-    feet=rawMove(next,up);
+    for(P p:clear){
+      const auto obstacle=block(p);
+      if(passable(obstacle))continue;
+      tool(ends(name(obstacle),"_log"),name(obstacle));
+      dig(p,false,false,false);
+    }
+    feet=walkStep(next,feet);
     }
     // Fresh cuts expose veins that were absent from the pre-cut scan. The
     // shared sweep repeatedly scans, repairs line of sight, and returns here.
     if(blocksDug>dugBeforeStep||n+1-lastScanStep>=oreScanStride||n+1==steps){
-      sweepVisibleOres(feet,&harvested);
+      scan(feet,harvested);
       lastScanStep=n+1;
     }
     oresCollected+=harvested.size();
@@ -200,6 +243,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     if(!harvested.empty())restoreMiningPosition(feet);
     if(caveMode)exploreMiningCave(feet,state["constructionCaveDetour"],up?"staircase_up":"staircase_down");
     progress(up?"staircase_up":"staircase_down",{{"completed",n+1},{"total",steps},{"pos",jp(feet)},{"oresCollected",oresCollected},{"backfilled",backfilled}});
+    if(ironTarget>0&&count(inventory(),"raw_iron")>=ironTarget)break;
   }
 }
 void Engine::bridge(P goal,std::string material){P feet=point(status()["pos"]);if(feet[1]!=goal[1])throw Failure("bad_args","水平搭路的目标须同高");api("posture",{{"sneak",true}});try{corridor(goal,material,true);}catch(...){try{api("posture",J::object());}catch(...){}throw;}api("posture",J::object());}
@@ -278,6 +322,29 @@ void Engine::approach(P p,bool localOnly){
     }
   }
   throw Failure("unreachable","目标旁没有可达交互位置；已尝试同层优先的替代落点",{{"target",jp(p)},{"attempts",failures}});
+}
+bool Engine::exploreResourceGround(P origin,std::set<P>& visited){
+  const P feet=point(status()["pos"]);
+  std::vector<P> candidates, observations;
+  for(int radius:{8,4,2})for(P heading:dirs)for(int height:{0,1,-1,2,-2}){
+    P q=add(feet,{heading[0]*radius,height,heading[2]*radius});
+    if(visited.count(q)||distance(origin,q)>48)continue;
+    candidates.push_back(q);
+    for(int dy:{-1,0,1})observations.push_back(add(q,{0,dy,0}));
+  }
+  observe(observations);
+  int attempts=0;
+  for(P q:candidates){
+    if(!stand(q))continue;
+    if(attempts++>=6)break;
+    visited.insert(q);
+    try{rawMove(q,true,feet);return true;}
+    catch(const Failure& e){
+      if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled"}.count(e.code))throw;
+      if(point(status()["pos"])!=feet)return true;
+    }
+  }
+  return false;
 }
 J Engine::anchor(const J& p){auto s=status();std::string label=p.value("name",std::string());if(label.empty())throw Failure("bad_args","锚点需要名称");P pos=p.contains("pos")?point(p["pos"]):point(s["pos"]);safeStand(pos);state["anchors"][label]={{"pos",jp(pos)},{"dimension",dimension},{"verifiedAt",wallms()}};save();return state["anchors"][label];}
 J Engine::route(const J& p){auto s=status();P goal;if(p.contains("to")){std::string to=p["to"];if(!state["anchors"].contains(to))throw Failure("unknown_anchor","未知锚点 "+to);auto a=state["anchors"][to];if(a.value("dimension",std::string())!=dimension)throw Failure("dimension_mismatch","锚点不在当前维度");goal=point(a["pos"]);}else goal=point(p.at("target"));

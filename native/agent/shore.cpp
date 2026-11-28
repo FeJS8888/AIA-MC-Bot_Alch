@@ -72,7 +72,18 @@ J Engine::reachShore(){
         P q=candidate.p,head=add(q,{0,1,0});if(!validLanding(q,true))continue;
         recovery["status"]="excavating_landing";recovery["landingExcavation"]={{"target",jp(q)},{"floor",jp(add(q,{0,-1,0}))},{"startedAt",wallms()},{"complete",false}};save();
         progress("shore_landing_plan",{{"target",jp(q)},{"cuts",candidate.cuts},{"pos",s["pos"]}});
-        auto cut=[&](P r){auto b=block(r,true);if(air(b))return;auto material=name(b);bool soft=std::set<std::string>{"dirt","grass_block","coarse_dirt","rooted_dirt","clay","sand","red_sand","gravel"}.count(material);if(!soft)tool(false,material);dig(r,true,false,false);progress("shore_landing_cut",{{"pos",jp(r)},{"target",jp(q)}});};
+        auto cut=[&](P r){
+          const auto b=block(r,true);
+          if(air(b))return;
+          const auto material=name(b);
+          static const std::set<std::string> soft={"dirt","grass_block","coarse_dirt","rooted_dirt","clay","sand","red_sand","gravel"};
+          if(!soft.count(material)){
+            tool(false,material);
+            if(preferredTool.empty())throw Failure("missing_tool","开凿岩石岸边需要镐");
+          }
+          dig(r,true,false,false);
+          progress("shore_landing_cut",{{"pos",jp(r)},{"target",jp(q)}});
+        };
         try{
           try{cut(head);}catch(const Failure&e){if(!std::set<std::string>{"not_visible","no_line_of_sight"}.count(e.code))throw;cut(q);cut(head);}
           cut(q);if(!stand(q))throw Failure("unsafe_navigation","上岸落脚点开挖后仍未确认实体支撑和净空");
@@ -96,7 +107,8 @@ J Engine::reachShore(){
       P actual=point(before["pos"]);if(!before.value("in_water",false)&&stand(actual))break;
       double dx=target[0]+.5-before["pos"][0].get<double>(),dz=target[2]+.5-before["pos"][2].get<double>(),horizontal=std::hypot(dx,dz);
       const double tolerance=land&&target==goal?.18:.4;
-      if(horizontal<tolerance&&before["pos"][1].get<double>()>=target[1]-.05)break;
+      const bool horizontalTransit=(!land||target!=goal)&&(target[0]!=feet[0]||target[2]!=feet[2]);
+      if(horizontal<tolerance&&(horizontalTransit||before["pos"][1].get<double>()>=target[1]-.05))break;
       // An air-breathing eye can still leave the feet below the next swim
       // cell. A same-column upward leg needs an actual jump control too.
       api("control",{{"jump",true},{"forward",horizontal>=tolerance},{"yaw",std::atan2(-dx,-dz)},{"ms",std::clamp(int(horizontal/3.0*1000),150,900)},{"stop_on",J::array()}});
