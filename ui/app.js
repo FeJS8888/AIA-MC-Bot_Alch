@@ -7,12 +7,13 @@ let showRaw = false;
 const CONFIG_STORAGE_KEY = "minecraft-agent-debug-config";
 const controlDialog = $("#control-dialog");
 let sessionFormKey, controlBusy = false;
+let startingRegression = false;
 const launchInput = () => ({ username: $("#mc-username").value, password: $("#mc-password").value, apiBaseUrl: $("#api-base-url").value, llmBaseUrl: $("#llm-base-url").value, llmApiKey: $("#llm-api-key").value, llmModel: $("#llm-model").value });
 function renderSessionControls(state) {
   const session = state.supervisor?.session, running = Boolean(state.supervisor?.workerPid);
   const expired = Boolean(session && (!session.active || Date.now() >= session.deadline));
   const budgetExpired = Boolean(expired && session?.tokenBudget);
-  $("#session-state").textContent = !session ? "尚未设置运行窗口" : budgetExpired && running ? "预算窗口已到期，当前脚本继续运行" : running ? session.tokenBudget ? "本轮运行中" : "运行中 · Token 不限额" : expired ? "记录窗口已结束" : "本轮已停止，可继续";
+  $("#session-state").textContent = !session ? "尚未设置运行窗口" : budgetExpired && running ? "预算窗口已到期，当前脚本继续运行" : running ? session.tokenBudget ? "本轮运行中" : "运行中 · Token 不限额" : budgetExpired ? "运行窗口已结束" : expired ? "记录窗口已结束" : "本轮已停止，可继续";
   const usageSummary = session?.tokenBudget ? `输入 ${Number(state.sessionBudget?.input || 0).toLocaleString()} / ${Number(session.tokenBudget.input).toLocaleString()} · 输出 ${Number(state.sessionBudget?.output || 0).toLocaleString()} / ${Number(session.tokenBudget.output).toLocaleString()}` : `Token 不限额 · 当前输入 ${Number(state.sessionBudget?.input || 0).toLocaleString()} · 输出 ${Number(state.sessionBudget?.output || 0).toLocaleString()}`;
   $("#session-summary").textContent = !session ? "请填写运行时长和目标。Token 上限可选。" : `记录截止 ${new Date(session.deadline).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间） · ${usageSummary}${budgetExpired && running ? "。新的模型请求已停，当前 C++ 脚本继续。" : budgetExpired ? "。请使用“开启新一轮并启动”。" : "。继续或重启会保留用量。"}`;
   const key = session?.startedAt || "none";
@@ -35,6 +36,16 @@ function renderSessionControls(state) {
   $("#restart-agent").disabled = controlBusy || budgetExpired;
   $("#stop-agent").disabled = controlBusy || !running;
   $("#new-session").disabled = controlBusy || running;
+}
+function renderRegression(regression) {
+  $("#reset-retest").disabled = startingRegression || Boolean(regression?.active);
+  const status = $("#regression-status");
+  if (!regression) return;
+  const seconds = Math.round(regression.result?.durationMs / 1000);
+  const message = regression.active ? regression.stage
+    : regression.passed ? `通过 · 背包确认获得铁镐 · ${seconds} 秒`
+    : `未通过 · ${regression.error || "重测中断"}`;
+  if (status.textContent !== message) status.textContent = message;
 }
 function setControlBusy(value) {
   controlBusy = value;
@@ -85,6 +96,23 @@ $("#refresh-space").addEventListener("click", async event => {
   finally { button.disabled = false; }
 });
 $("#open-control").addEventListener("click", () => { if (render.lastState) renderSessionControls(render.lastState); controlDialog.showModal(); });
+$("#reset-retest").addEventListener("click", async () => {
+  if (startingRegression) return;
+  startingRegression = true;
+  $("#reset-retest").disabled = true;
+  $("#regression-status").textContent = "正在启动重测…";
+  try {
+    const response = await fetch("/api/runtime/regression", { method: "POST" });
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.error || "无法启动重测");
+    startingRegression = false;
+    renderRegression(body.regression);
+  } catch (error) {
+    startingRegression = false;
+    $("#reset-retest").disabled = false;
+    $("#regression-status").textContent = error.message;
+  }
+});
 $("#start-agent").addEventListener("click", async event => {
   event.preventDefault();
   const error = $("#control-error");
@@ -502,6 +530,7 @@ function renderTac(state) {
 function render(state) {
   render.lastState = state;
   renderSessionControls(state);
+  if (!startingRegression) renderRegression(state.regression);
   renderOverview(state); renderFlow(state); renderQueue(state); renderStrategy(state); renderEnvironment(state); renderCalls(state); renderOthers(state); renderTac(state); renderMemory(state);
 }
 

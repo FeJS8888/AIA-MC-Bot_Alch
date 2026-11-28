@@ -124,6 +124,13 @@
         </div>
         <div class="session-new-foot"><p class="helper-text">新一轮按以上设置重新计时、单独计量。旧用量与未结算预留会归档，记忆、背包和脚本进度保留。运行中请先停止 Agent。</p><button type="button" class="start-button" id="new-session">开启新一轮并启动</button></div>
       </section>
+      <section class="session-controls session-new-foot" aria-labelledby="regression-heading">
+        <div>
+          <div class="session-heading"><h3 id="regression-heading">开局回归测试</h3></div>
+          <p class="helper-text" id="regression-status" role="status">在独立的固定场地从空背包跑到铁镐。</p>
+        </div>
+        <button type="button" class="control-button" id="reset-retest" aria-describedby="regression-status">重置并重测</button>
+      </section>
       <div class="control-foot"><span class="control-error" id="control-error" role="status" aria-live="polite"></span><button type="button" class="control-button" id="restart-agent">应用更新并重启</button><button type="button" class="stop-button" id="stop-agent">停止 Agent</button><button type="button" class="start-button" id="start-agent">继续本轮</button></div>
     </form>
   </dialog>

@@ -11,7 +11,11 @@ async function ui() {
   }
   const context = vm.createContext({ document: { querySelector: node, querySelectorAll: () => [] }, localStorage: { getItem: () => null, setItem() {} }, fetch: async (url, options) => {
     requests.push({ url, options });
-    return url === "/api/runtime/session" ? { ok: true, json: async () => ({ ok: true }) } : { ok: false };
+    if (url === "/api/runtime/session") return { ok: true, json: async () => ({ ok: true }) };
+    if (url === "/api/runtime/regression") {
+      return { ok: true, json: async () => ({ ok: true, regression: { active: true, stage: "正在启动隔离测试服" } }) };
+    }
+    return { ok: false };
   }, setInterval() {}, Date });
   vm.runInContext(await readFile(new URL("../ui/app.js", import.meta.url), "utf8"), context);
   return { node, context, requests };
@@ -69,4 +73,19 @@ test("new-round button sends an unlimited token setting when selected", async ()
   await node("#new-session").listeners.click();
   const call = requests.find(x => x.url === "/api/runtime/session"), payload = JSON.parse(call.options.body);
   assert.equal(payload.unlimitedTokens, true);
+});
+
+test("reset and retest starts one isolated test without sending launch settings", async () => {
+  const { node, context, requests } = await ui();
+  const button = node("#reset-retest");
+  await Promise.all([button.listeners.click(), button.listeners.click()]);
+  const calls = requests.filter(call => call.url === "/api/runtime/regression");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.method, "POST");
+  assert.equal(calls[0].options.body, undefined);
+  assert.equal(button.disabled, true);
+  assert.match(node("#regression-status").textContent, /隔离测试服/);
+  vm.runInContext("renderRegression({ active: false, passed: true, result: { durationMs: 105000 } })", context);
+  assert.equal(button.disabled, false);
+  assert.match(node("#regression-status").textContent, /铁镐 · 105 秒/);
 });

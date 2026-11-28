@@ -30,6 +30,8 @@ const counts = snapshot => (snapshot?.inventory?.items || []).reduce((totals, it
 }, {});
 
 const events = new EventBus();
+const report = update => { if (process.connected) process.send(update); };
+events.on("action-start", ({ task, action }) => report({ type: "action", title: task?.title || action.type }));
 const record = async (type, data = {}) => {
   await writeFile(eventsPath, `${JSON.stringify({ at: Date.now(), type, action: data.action, source: data.source, error: data.error?.message || data.error?.code, warning: data.warning?.code, progress: data.progress, result: data.result })}\n`, { encoding: "utf8", flag: "a" });
 };
@@ -39,6 +41,7 @@ const runtime = createRuntime({ config, eventBus: events });
 const deadline = Date.now() + Number(process.env.MC_REGRESSION_TIMEOUT_MS || 480000);
 try {
   await runtime.start();
+  const readyAt = Date.now();
   console.log("REGRESSION_STARTED");
   while (Date.now() < deadline) {
     const snapshot = runtime.worldModel.latest;
@@ -50,9 +53,13 @@ try {
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
   const snapshot = runtime.worldModel.latest;
-  if (!counts(snapshot).iron_pickaxe) process.exitCode = 1;
+  const inventory = counts(snapshot);
+  const ironPickaxes = inventory.iron_pickaxe || 0;
+  report({ type: "result", result: { ironPickaxes, durationMs: Date.now() - readyAt, inventory, position: snapshot?.status?.pos } });
+  if (!ironPickaxes) process.exitCode = 1;
   console.log("REGRESSION_FINAL", JSON.stringify({ status: snapshot?.status, inventory: counts(snapshot), execution: runtime.executor.snapshot() }));
 } catch (error) {
+  report({ type: "error", message: error.message });
   console.error("REGRESSION_FAILED", error.stack || error.message);
   process.exitCode = 1;
 } finally {
