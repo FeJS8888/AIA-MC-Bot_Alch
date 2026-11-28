@@ -204,6 +204,57 @@ test('descent preserves the loose roof when every adjacent landing is blocked', 
   });
 });
 
+test('rock excavation stops before issuing a dig when the pickaxe is gone', async () => {
+  const world = miningWorld(([x, y, z]) => x === 0 && z === 0 && y >= 64 ? 'air' : 'stone');
+  const request = world.api.request;
+  world.api.request = (url, options) => url === '/inventory'
+    ? {ok: true, result: {items: [], empty_slots: 36}}
+    : request(url, options);
+  await scenario(world.api, async bridge => {
+    const out = await bridge.run('staircase_up', {direction: 'x', steps: 3}).promise;
+    assert.equal(out.result.code, 'missing_tool');
+    assert.deepEqual(world.digs, []);
+  });
+});
+
+test('death recovery checks route progress and prioritizes confirmed equipment pickup', async () => {
+  const drops = [
+    {id: 1, item: 'dirt', pos: [7.5, 64, .5]},
+    {id: 2, item: 'diamond_pickaxe', pos: [8.5, 64, .5]},
+  ];
+  const items = [], pickups = [];
+  let pos = [.5, 64, .5];
+  const api = {async request(url, {body = {}} = {}) {
+    if (url === '/status') return {ok: true, result: {pos, alive: true, ready: true, health: 20, dimension: 'overworld'}};
+    if (url === '/inventory') return {ok: true, result: {items}};
+    if (url === '/get_entities') return {ok: true, result: {entities: drops}};
+    if (url === '/move_to') {
+      if (body.entity_id) {
+        const drop = drops.splice(drops.findIndex(drop => drop.id === body.entity_id), 1)[0];
+        pos = drop.pos;
+        items.push({name: drop.item, count: 1});
+        pickups.push(drop.id);
+      } else {
+        assert.equal(body.allow_partial, true);
+        pos = [body.x, body.y, body.z];
+      }
+      return {ok: true, result: {pos}};
+    }
+    throw new Error('Unexpected recovery API ' + url);
+  }};
+  await scenario(api, async bridge => {
+    const death = {pos: [8.5, 64, .5], dimension: 'overworld', t: 42};
+    const out = await bridge.run('recover_loot', {death}).promise;
+    assert.deepEqual(pickups, [2, 1]);
+    assert.equal(out.result.gained, 2);
+    assert.equal(out.result.recovered, true);
+    assert.equal(out.state.death, null);
+    const empty = await bridge.run('recover_loot', {death}).promise;
+    assert.equal(empty.result.recovered, false);
+    assert.equal(empty.result.reason, 'no_pickup_confirmed');
+  });
+});
+
 test('surface gathering performs its own access climb before looking for cane',async()=>{
   const world=miningWorld(([x,y,z])=>(x===0&&z===0&&y>=64)||(x===2&&z===0&&y>=66)?'air':'stone');
   let caneScans=0;const request=world.api.request;

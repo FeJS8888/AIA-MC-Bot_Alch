@@ -197,23 +197,24 @@ void Engine::tool(bool wood,std::string resource){
   if(!wood&&(resource.find("diamond_ore")!=std::string::npos||resource.find("gold_ore")!=std::string::npos||resource.find("redstone_ore")!=std::string::npos||resource.find("emerald_ore")!=std::string::npos))required=3;
   // A lone iron pick is the only way to harvest diamonds/redstone. Spend
   // renewable stone picks on ordinary rock before using that scarce reserve.
-  std::vector<std::string> tiers={"netherite","diamond","iron","stone","wooden"};
-  if(!wood&&required<=2&&count(inv,"iron_pickaxe")<=1)tiers={"netherite","diamond","stone","iron","wooden"};
+  std::vector<std::string> tiers={"netherite","diamond","iron","copper","stone","golden","wooden"};
+  if(!wood&&required<=2&&count(inv,"iron_pickaxe")<=1)tiers={"netherite","diamond","copper","stone","iron","golden","wooden"};
   for(int pass=0;pass<2;pass++)for(const auto& tier:tiers){
     std::string item=tier+suffix;if(count(inv,item)<1)continue;
-    int limit=std::string(tier)=="netherite"?2031:std::string(tier)=="diamond"?1561:std::string(tier)=="iron"?250:std::string(tier)=="stone"?131:59;
+    int limit=tier=="netherite"?2031:tier=="diamond"?1561:tier=="iron"?250:tier=="copper"?190:tier=="stone"?131:tier=="golden"?32:59;
     int remaining=0;for(const auto& stack:inv.value("items",J::array()))if(name(stack)==item)remaining=std::max(remaining,limit-stack.value("durability_used",0));
-    int level=std::string(tier)=="netherite"?5:std::string(tier)=="diamond"?4:std::string(tier)=="iron"?3:std::string(tier)=="stone"?2:1;
+    const auto held=inv.value("held",J());
+    if(held.is_object()&&name(held)==item)remaining=std::max(remaining,limit-held.value("durability_used",0));
+    int level=tier=="netherite"?5:tier=="diamond"?4:tier=="iron"?3:tier=="stone"||tier=="copper"?2:1;
     if(remaining>0)available=std::max(available,level);
     if(!wood&&level<required)continue;
     if(remaining<=0||(pass==0&&remaining<=8))continue;
     preferredTool=item;if(!state.value("apiBehavior",J::object()).value("autoTool",false))equip(item);return;
   }
   if(!wood&&available>0&&available<required)throw Failure("insufficient_tool_tier","现有镐仍可挖普通岩石，但目标矿物要求更高级工具",{{"resource",resource},{"requiredTier",required},{"availableTier",available}});
-  if(!wood&&(ends(resource,"_ore")||resource=="obsidian"))throw Failure("missing_tool","缺少可采集目标的镐");
-  // Hand-diggable terrain and logs must not block route construction or the
-  // first survival steps. A proper tool is an optimization for these blocks,
-  // while ores/obsidian above retain their harvest-tier requirements.
+  static const std::set<std::string> handDiggable={"dirt","grass_block","coarse_dirt","rooted_dirt","clay","sand","red_sand","gravel","snow"};
+  if(!wood&&(terrain(J{{"name",resource}})||resource=="obsidian")&&!handDiggable.count(resource))
+    throw Failure("missing_tool","需要先取得可用的镐",{{"resource",resource}});
   preferredTool.clear();
 }
 void Engine::deferOre(P p,std::string resource,int requiredTier){

@@ -21,7 +21,10 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     stock.set(name, (stock.get(name) || 0) + Number(item.count || 0));
   }
   const count = name => stock.get(name) || 0;
-  const tier = PICKAXES.findLastIndex(name => count(name + "_pickaxe") > 0);
+  const ownsPickaxe = (...materials) => materials.some(material => count(material + "_pickaxe") > 0 ||
+    inventory.held?.name === material + "_pickaxe");
+  const ownedTier = PICKAXES.findLastIndex(name => ownsPickaxe(name));
+  const tier = Math.max(ownedTier, ownsPickaxe("copper") ? 1 : ownsPickaxe("golden") ? 0 : -1);
   const total = pattern => [...stock].reduce((sum, [name, amount]) => sum + (pattern.test(name) ? amount : 0), 0);
   const logs = total(/_log$/);
   const wood = logs * 4 + total(/_planks$/);
@@ -62,8 +65,15 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     if (batch > 0 && (count("furnace") || furnaceNearby)) options.push({ type: "workshop", params: { mode: "smelt", item: "raw_copper", count: batch } });
     return choose("利用现有铜料补齐探索护甲", ...options);
   }
-  if (tier === -1 && wood >= (count("crafting_table") || tableNearby ? 0 : 4) + (count("stick") >= 2 ? 3 : 5)) {
-    const task = choose("合成木镐", craft("wooden_pickaxe"));
+  if (tier === -1) {
+    const tableCost = count("crafting_table") || tableNearby ? 0 : 4;
+    const handleCost = count("stick") >= 2 ? 0 : 2;
+    const task = choose("补齐可用的镐",
+      ...(wood >= tableCost + handleCost ? [
+        ...(stockIron >= 3 ? [craft("iron_pickaxe")] : []),
+        ...(stone >= 3 ? [craft("stone_pickaxe")] : []),
+        ...(wood >= tableCost + handleCost + 3 ? [craft("wooden_pickaxe")] : [])
+      ] : []));
     if (task) return task;
   }
   if (tier === 0 && stone >= 3 && (count("stick") >= 2 || wood >= 2)) {
@@ -83,14 +93,19 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     if (task) return task;
   }
   if (openAtNight || (!covered && Number(status.health) < 10 && y >= 45)) {
-    // One short descent gives a bare-handed bot cover and avoids digging a
-    // full flight of stone at hand speed. An equipped bot can keep mining.
-    const task = choose("进入遮蔽处", ...stairs("staircase_down", tier === -1 ? 2 : 4));
+    const task = tier >= 0 ? choose("进入遮蔽处", ...stairs("staircase_down", 4)) : null;
     if (task) return task;
   }
   if (tier === -1) {
-    return choose("取得第一批木料", topUpWood(Math.max(3, logs + 2)),
-      ...(status.is_day !== false && covered ? stairs("staircase_up", 3) : []));
+    const origin = status.pos.map(Math.floor);
+    const columns = origin.every((value, axis) => value === snapshot.spatial?.origin?.[axis])
+      ? snapshot.spatial.columns || [] : [];
+    const climbs = columns.filter(column => column.stepUpWalkable && Number.isFinite(column.dx) && Number.isFinite(column.dz))
+      .map(column => ({ type: "move_to", params: {
+        target: [Math.floor(status.pos[0]) + column.dx, Math.floor(y) + 1, Math.floor(status.pos[2]) + column.dz],
+        construct: false
+      } }));
+    return choose("取得第一批木料", topUpWood(Math.max(3, logs + 2)), ...climbs);
   }
   if (tier === 0) {
     if (stone < 3) return choose("取得石镐石料", mine(["stone", "deepslate"], 3, 2), ...stairs("staircase_down", 3));

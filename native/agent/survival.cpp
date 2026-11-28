@@ -130,22 +130,25 @@ J Engine::survive(const J& p){
       if(lowHealth&&sealed&&s.value("health",20.0)>=14) {int dx=closest["pos"][0].get<double>()-s["pos"][0].get<double>(),dz=closest["pos"][2].get<double>()-s["pos"][2].get<double>();P exitDir=std::abs(dx)>std::abs(dz)?P{dx>0?-1:1,0,0}:P{0,0,dz>0?-1:1};P doorway=add(feet,exitDir);for(P q:{doorway,add(doorway,{0,1,0})})if(!air(block(q,true)))dig(q,true,false,false);protection["active"]=false;protection["safeAt"]=wallms();protection["lastPos"]=s["pos"];save();api("posture",J::object());progress("low_health_recovered",{{"health",s.value("health",0.0)},{"pos",s["pos"]}});return {{"protected",true},{"stopReason","health_recovered"},{"kind",kind},{"health",s.value("health",0.0)},{"moves",moves}};}
       struct Exit {P p;double score;};std::vector<Exit> exits;
       if(lowHealth&&s.value("health",20.0)<14&&!sealed&&sealPocket(feet,true))continue;
-      for(int dx:{-1,0,1})for(int dz:{-1,0,1})if(dx||dz)for(int dy:{0,1,-1}){
-        int length=dx&&dz?5:8;P q=add(feet,{dx*length,dy,dz*length});if(blocked.count({feet,q}))continue;
+      for(int distanceLimit:{8,3,1})for(int dx:{-1,0,1})for(int dz:{-1,0,1})if(dx||dz)for(int dy:{0,1,-1}){
+        if(distanceLimit==1&&dx&&dz)continue;
+        int length=distanceLimit==8&&dx&&dz?5:distanceLimit;
+        P q=add(feet,{dx*length,dy,dz*length});if(blocked.count({feet,q}))continue;
         double minimum=999,total=0;bool crosses=false;double vx=q[0]-feet[0],vz=q[2]-feet[2],v2=vx*vx+vz*vz;
         for(auto e:threats){auto ep=point(e["pos"]);double d=distance(q,ep);minimum=std::min(minimum,d);total+=d;double t=((ep[0]-feet[0])*vx+(ep[2]-feet[2])*vz)/v2;if(t>.15&&t<1&&std::hypot(ep[0]-feet[0]-vx*t,ep[2]-feet[2]-vz*t)<1.5)crosses=true;}
-        if(!crosses&&minimum>nearest+1)exits.push_back({q,minimum+.08*total-.8*std::abs(dy)});
+        if(!crosses&&minimum>nearest+(distanceLimit==1?.35:1.0))exits.push_back({q,minimum+.08*total-.8*std::abs(dy)});
       }
       std::stable_sort(exits.begin(),exits.end(),[](const Exit&a,const Exit&b){return a.score>b.score;});bool moved=false;
       for(const auto& exit:exits){
         P q=exit.p;std::vector<P> route,cells;int steps=std::max(std::abs(q[0]-feet[0]),std::abs(q[2]-feet[2]));
         P previousCell=feet;for(int i=1;i<=steps;i++){P cell;for(int axis=0;axis<3;axis++)cell[axis]=int(std::lround(feet[axis]+double(q[axis]-feet[axis])*i/steps));route.push_back(cell);if(cell[0]!=previousCell[0]&&cell[2]!=previousCell[2]){route.push_back({cell[0],cell[1],previousCell[2]});route.push_back({previousCell[0],cell[1],cell[2]});}previousCell=cell;}
         for(P cell:route){cells.push_back(add(cell,{0,-1,0}));cells.push_back(cell);cells.push_back(add(cell,{0,1,0}));}observe(cells,true);bool safe=true;for(P cell:route)if(!stand(cell))safe=false;
+        if(q[1]>feet[1]&&!passable(block(add(feet,{0,2,0}),true)))safe=false;
         if(!safe){blocked.insert({feet,q});continue;}
         // This is a verified dry escape corridor. Sprint away instead of
         // standing in attack cooldowns or asking the model for each step.
         api("posture",J::object());double dx=q[0]-s["pos"][0].get<double>()+.5,dz=q[2]-s["pos"][2].get<double>()+.5;
-        try{api("control",{{"forward",true},{"sprint",true},{"jump",q[1]>feet[1]},{"yaw",std::atan2(-dx,-dz)},{"ms",std::clamp(int(std::hypot(dx,dz)/7.0*1000),300,1800)},{"stop_on",J::array({"death"})}});}catch(const Failure&e){if(e.code=="dead"||e.code=="cancelled")throw;blocked.insert({feet,q});}
+        try{api("control",{{"forward",true},{"sprint",true},{"jump",q[1]>feet[1]},{"yaw",std::atan2(-dx,-dz)},{"ms",std::clamp(int(std::hypot(dx,dz)/7.0*1000),140,1800)},{"stop_on",J::array({"death"})}});}catch(const Failure&e){if(e.code=="dead"||e.code=="cancelled")throw;blocked.insert({feet,q});}
         s=status(false);if(shield)api("posture",{{"shield",true}});if(point(s["pos"])!=feet){moves++;moved=true;holding=false;protection["lastPos"]=s["pos"];save();progress("protection_retreat",{{"kind",kind},{"moves",moves},{"pos",s["pos"]},{"threats",threats.size()}});break;}blocked.insert({feet,q});
       }
       if(moved)continue;
@@ -230,10 +233,79 @@ J Engine::maintain(const J& p){
   return {{"eaten",eaten},{"health",s.value("health",20.0)},{"food",s.value("food",20)}};
 }
 J Engine::recover(const J& p){
-  rescue=true;auto s=status(false);J death=p.value("death",state.value("death",J()));if(death.is_null()||!death.contains("pos"))return {{"recovered",false},{"reason","无已记录死亡坐标"}};
-  if(death.value("dimension",dimension)!=dimension)throw Failure("dimension_mismatch","死亡地点跨维度，不自动进门");P q=point(death["pos"]);if(s.value("health",20.0)<10)maintain(J::object());
-  approach(q);auto es=api("getEntities",{{"radius",10},{"types",J::array({"item"})}});int visited=0;for(auto e:es.value("entities",J::array()))if(e.contains("pos")){P at=point(e["pos"]);if(distance(at,q)>10||!stand(at))continue;navigate(at);visited++;}
-  auto inv=inventory();for(auto pair:std::vector<std::pair<std::string,std::string>>{{"iron_helmet","head"},{"iron_chestplate","torso"},{"iron_leggings","legs"},{"iron_boots","feet"},{"shield","off-hand"}})if(count(inv,pair.first))equip(pair.first,pair.second);
-  auto remaining=api("getEntities",{{"radius",10},{"types",J::array({"item"})}});bool pending=false;for(auto e:remaining.value("entities",J::array()))if(e.contains("pos")&&distance(point(e["pos"]),q)<=10)pending=true;if(!pending){state["death"]=nullptr;save();}return {{"recovered",!pending},{"visited",visited},{"inventory",inv}};
+  auto s=status();
+  const auto death=p.value("death",state.value("death",J()));
+  if(!death.is_object()||!death.contains("pos"))return {{"recovered",false},{"reason","no_death_position"}};
+  if(death.value("dimension",dimension)!=dimension)throw Failure("dimension_mismatch","死亡地点跨维度，不自动进门");
+  setDeath(death);
+  const P target=point(death.value("dropped_items_at",death["pos"]));
+  const auto walkFailure=[](const Failure& e){
+    static const std::set<std::string> codes={"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation","no_progress","not_loaded","timeout","no_such_entity"};
+    return codes.count(e.code)>0;
+  };
+  const auto tally=[](const J& inv){int total=0;for(const auto& stack:inv.value("items",J::array()))total+=stack.value("count",0);return total;};
+  const int before=tally(inventory());
+  const auto nearDeath=[&](){return distance(point(status()["pos"]),target)<=3;};
+  if(!nearDeath()){
+    try {
+      api("moveTo",{{"x",target[0]+.5},{"y",target[1]},{"z",target[2]+.5},{"range",2},{"timeout",6000},{"allow_partial",true}});
+    } catch(const Failure& e){if(!walkFailure(e))throw;}
+  }
+  if(!nearDeath())approach(target);
+  if(!nearDeath())throw Failure("unreachable","尚未到达死亡点附近",{{"pos",jp(target)}});
+
+  const auto nearbyDrops=[&](){
+    auto entities=api("getEntities",{{"radius",12},{"types",J::array({"item"})}}).value("entities",J::array());
+    std::vector<J> drops;
+    for(auto& entity:entities)if(entity.contains("pos")&&distance(point(entity["pos"]),target)<=8)drops.push_back(entity);
+    return drops;
+  };
+  const auto equipment=[](const J& entity){
+    const auto raw=entity.value("item",J());
+    const auto n=raw.is_string()?entityItem(raw.get<std::string>()):raw.is_object()?name(raw):std::string();
+    return n=="shield"||ends(n,"_pickaxe")||ends(n,"_sword")||ends(n,"_helmet")||ends(n,"_chestplate")||ends(n,"_leggings")||ends(n,"_boots");
+  };
+  auto drops=nearbyDrops();
+  const P origin=point(status()["pos"]);
+  std::stable_sort(drops.begin(),drops.end(),[&](const J& a,const J& b){
+    if(equipment(a)!=equipment(b))return equipment(a);
+    return distance(origin,point(a["pos"]))<distance(origin,point(b["pos"]));
+  });
+  int visited=0;
+  for(const auto& drop:drops){
+    const auto current=status();
+    const auto threat=current.value("nearest_hostile",J());
+    if(threat.is_object()&&threat.value("dist",99.0)<4)
+      throw Failure("survival_priority","死亡地点附近仍有怪物，暂停回收");
+    const P at=point(drop["pos"]);
+    try{
+      if(drop.contains("id"))api("moveTo",{{"entity_id",drop["id"]},{"range",.5},{"timeout",1800}});
+      else if(stand(at))navigate(at,false);
+      else continue;
+      ++visited;
+    }catch(const Failure& e){if(!walkFailure(e))throw;}
+  }
+  auto inv=inventory();
+  const int gained=std::max(0,tally(inv)-before);
+  for(const auto& armor:std::array<std::pair<const char*,const char*>,4>{{{"helmet","head"},{"chestplate","torso"},{"leggings","legs"},{"boots","feet"}}}){
+    for(const auto* material:{"netherite","diamond","iron","chainmail","copper","golden","leather"}){
+      const std::string item=std::string(material)+"_"+armor.first;
+      const auto worn=inv.value("armor",J::object()).value(std::string(armor.second)=="torso"?"chest":armor.second,J());
+      if(worn.is_object()&&name(worn)==item)break;
+      if(count(inv,item)>0){equip(item,armor.second);break;}
+    }
+  }
+  if(count(inv,"shield"))equip("shield","off-hand");
+
+  const auto remaining=nearbyDrops();
+  const bool recovered=gained>0&&remaining.empty();
+  if(remaining.empty()){
+    state["death"]=nullptr;
+    state["lastDeathRecovery"]={{"death",death},{"recovered",recovered},{"gained",gained}};
+    save();
+  }
+  progress("death_loot_checked",{{"pos",jp(target)},{"gained",gained},{"remaining",remaining.size()}});
+  return {{"recovered",recovered},{"gained",gained},{"visited",visited},{"remaining",remaining.size()},
+    {"reason",recovered?"recovered":remaining.empty()?"no_pickup_confirmed":"drops_still_present"}};
 }
 }

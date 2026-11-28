@@ -42,7 +42,7 @@ test('identical hurt events are not counted as repeated attacks',async()=>{
 test('large health loss is measured relative to observed maximum, not only ten hearts',async()=>{const a=snapshot(),b=snapshot();b.status.health=300;assert.equal((await decisions([a,b])).at(-1).kind,'low_health');});
 test('nearby creeper is an escape condition rather than an invitation to jump at it',async()=>{const s=snapshot();s.entities=[{id:8,name:'creeper',type:'hostile',pos:[3,64,.5]}];assert.equal((await decisions([s]))[0].kind,'creeper');});
 
-function escapeWorld({blocked=false,liquid=false,clearAfter=Infinity,savedBlocks=[],health=824,food=20,hidden=false,extraItems=[],healthAfterRetreat=health}={}){
+function escapeWorld({blocked=false,shortExit=false,liquid=false,clearAfter=Infinity,savedBlocks=[],health=824,food=20,hidden=false,extraItems=[],healthAfterRetreat=health}={}){
   let pos=[.5,64,.5],held='iron_sword',queries=0,foodStatusReads=0;const controls=[],postures=[],digs=[],progress=[],foodsUsed=[];
   const blocks=new Map(savedBlocks.map(q=>[JSON.stringify(q),'cobblestone']));
   const status=()=>({alive:true,ready:true,health,food,pos:[...pos],dimension:'overworld',on_ground:true,held:{name:held,slot:36},offhand:{name:'shield',slot:45}});
@@ -54,7 +54,7 @@ function escapeWorld({blocked=false,liquid=false,clearAfter=Infinity,savedBlocks
     }
     else if(url==='/inventory')result={items:[{name:'iron_sword',count:1,slot:36},{name:'stone_pickaxe',count:1,slot:37},...extraItems],offhand:{name:'shield',slot:45},armor:{head:{name:'iron_helmet',slot:5,durability_used:0}},empty_slots:34};
     else if(url==='/get_entities')result={entities:++queries>clearAfter?[]:[zombie(1,[2.5,64,.5]),zombie(2,[2.5,64,2.5])].map(e=>({...e,visible:!hidden,line_of_sight:!hidden}))};
-    else if(url==='/get_block'){const [x,y,z]=body.pos;result={name:blocks.get(JSON.stringify(body.pos))||(liquid&&x===-2&&y===63?'lava':y<64?'stone':blocked&&(Math.abs(x)>1||Math.abs(z)>1)&&y<66?'stone':'air')};}
+    else if(url==='/get_block'){const [x,y,z]=body.pos;const wall=blocked&&(x!==0||z!==0)&&(!shortExit||x!==-1||z!==0);result={name:blocks.get(JSON.stringify(body.pos))||(liquid&&x===-2&&y===63?'lava':y<64?'stone':wall&&y<67?'stone':'air')};}
     else if(url==='/posture'){postures.push(body);result={};}
     else if(url==='/look')result={};
     else if(url==='/equip'){held=body.item;result={};}
@@ -126,6 +126,15 @@ test('hidden nearby enemies keep protection active rather than reopening a shelt
 });
 test('no route and no blocks keeps protection active until the threat leaves, without resuming work or error',async()=>{
   const w=escapeWorld({blocked:true,clearAfter:2});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'},{onProgress:p=>w.progress.push(p)}).promise;assert.equal(out.result.protected,true);assert.equal(w.controls.length,0);assert.ok(w.progress.some(p=>p.phase==='protection_hold'));assert.ok(w.postures.some(p=>p.shield));});
+});
+test('low health can retreat into a single adjacent cell when longer cave exits are blocked', async () => {
+  const w = escapeWorld({blocked: true, shortExit: true, health: 5, clearAfter: 1, healthAfterRetreat: 12});
+  await scenario(w.api, async bridge => {
+    const out = await bridge.run('survive', {kind: 'low_health'}).promise;
+    assert.equal(out.result.protected, true);
+    assert.equal(w.controls.length, 1);
+    assert.equal(Math.floor(w.pos[0]), -1);
+  });
 });
 test('interrupted protection remembers its own shelter and reopens both doorway blocks only',async()=>{
   const blocks=[[1,64,0],[1,65,0],[-1,64,0],[-1,65,0],[0,66,0]],w=escapeWorld({savedBlocks:blocks,clearAfter:0});

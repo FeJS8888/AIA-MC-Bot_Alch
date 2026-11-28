@@ -36,6 +36,13 @@ test("night above Y=40 uses actual overhead cover before requesting descent", ()
   assert.equal(selectEarlyGameWork(snapshot(stock, { is_day: false })).actions[0].type, "staircase_down");
 });
 
+test("after tool loss, use spare materials to replace the pickaxe before mining", () => {
+  const stock = { crafting_table: 1, iron_ingot: 3, stick: 2 };
+  assert.equal(selectEarlyGameWork(snapshot(stock)).actions[0].params.item, "iron_pickaxe");
+  const empty = snapshot({}, { is_day: false, nearest_hostile: { dist: 2 } });
+  assert.equal(selectEarlyGameWork(empty).actions[0].type, "chop_tree");
+});
+
 test("a nighttime opening crafts the next pickaxe as soon as its materials are ready", () => {
   const night = { is_day: false, nearest_hostile: { dist: 16 } };
   const wooden = selectEarlyGameWork(snapshot({}, night)).actions[0];

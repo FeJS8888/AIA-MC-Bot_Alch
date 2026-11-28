@@ -7,6 +7,7 @@ static bool recoverableWarning(const std::string& code){
 }
 int main(int argc,char**argv){
   using namespace mc;std::string line;
+  const auto output=[](const J& message){std::cout<<message.dump(-1,' ',false,J::error_handler_t::replace)<<std::endl;};
   if(argc>1&&std::string(argv[1])=="--monitor"){
     struct Harm {long long at;double wear;bool lost;};std::deque<Harm> harms;J previous;std::map<int,long long> attackers;long long lastSeq=-1;double peakHealth=20;
     while(std::getline(std::cin,line)){try{
@@ -23,10 +24,10 @@ int main(int argc,char**argv){
       if(hurt||wear>0||lost)harms.push_back({now,wear,lost});while(!harms.empty()&&now-harms.front().at>10000)harms.pop_front();
       double totalWear=0;bool lostRecently=false;for(const auto& harm:harms){totalWear+=harm.wear;lostRecently=lostRecently||harm.lost;}peakHealth=std::max(peakHealth,s.value("health",20.0));
       snap["tacticalHistory"]={{"recentHits",harms.size()},{"armorWear",totalWear},{"armorLost",lostRecently},{"peakHealth",peakHealth}};previous=snap;
-      std::cout<<assess(snap).dump()<<std::endl;
-    }catch(const std::exception&e){std::cout<<J({{"urgent",false},{"error",e.what()}}).dump()<<std::endl;}}return 0;
+      output(assess(snap));
+    }catch(const std::exception&e){output(J{{"urgent",false},{"error",e.what()}});}}return 0;
   }
   try{if(!std::getline(std::cin,line))return 1;auto init=J::parse(line);Engine engine(init);try{auto result=engine.run(init.at("job"),init.value("params",J::object()));engine.progress("finished",{{"remainingMs",0}});std::cout<<J({{"kind","result"},{"result",result},{"state",engine.snapshot()}}).dump()<<std::endl;return 0;}catch(const Failure&e){if(!recoverableWarning(e.code))throw;engine.progress("warning",{{"code",e.code},{"message",e.what()}});std::cout<<J({{"kind","result"},{"result",{{"warning",true},{"code",e.code},{"message",e.what()},{"details",e.details}}},{"state",engine.snapshot()}}).dump()<<std::endl;return 0;}}
-  catch(const Failure&e){std::cout<<J({{"kind","error"},{"error",{{"code",e.code},{"message",e.what()},{"details",e.details}}}}).dump()<<std::endl;return 2;}
-  catch(const std::exception&e){std::cout<<J({{"kind","error"},{"error",{{"code","native_error"},{"message",e.what()}}}}).dump()<<std::endl;return 3;}
+  catch(const Failure&e){output(J{{"kind","error"},{"error",{{"code",e.code},{"message",e.what()},{"details",e.details}}}});return 2;}
+  catch(const std::exception&e){output(J{{"kind","error"},{"error",{{"code","native_error"},{"message",e.what()}}}});return 3;}
 }

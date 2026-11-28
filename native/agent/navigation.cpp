@@ -247,7 +247,9 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     std::vector<P> landing=clear;landing.push_back(ground);observe(landing,true);
     if(!up&&liquid(block(ground)))throw Failure("unsafe_navigation","下一级落脚点下方有液体，换方向绕行",{{"pos",jp(ground)}});
     if(!up&&std::any_of(clear.begin(),clear.end(),[&](P q){const auto n=name(block(q));return ends(n,"_ore")||n=="obsidian";})){
-      auto currentInventory=inventory();const bool hasPickaxe=count(currentInventory,"wooden_pickaxe")+count(currentInventory,"stone_pickaxe")+count(currentInventory,"iron_pickaxe")+count(currentInventory,"diamond_pickaxe")+count(currentInventory,"netherite_pickaxe")>0;
+      const auto currentInventory=inventory();
+      bool hasPickaxe=false;
+      for(const auto* item:{"wooden_pickaxe","golden_pickaxe","stone_pickaxe","copper_pickaxe","iron_pickaxe","diamond_pickaxe","netherite_pickaxe"})if(count(currentInventory,item)>0){hasPickaxe=true;break;}
       const bool blockedByUnmineableOre=!hasPickaxe&&std::any_of(clear.begin(),clear.end(),[&](P q){auto b=block(q);return ends(name(b),"_ore")||name(b)=="obsidian";});
       if(blockedByUnmineableOre){
         const std::array<P,4> candidates={v,P{-v[2],0,v[0]},P{v[2],0,-v[0]},P{-v[0],0,-v[2]}};bool rerouted=false;

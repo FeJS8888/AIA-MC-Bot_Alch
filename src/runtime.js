@@ -21,6 +21,16 @@ import { TimingModel } from "./scheduling/timing-model.js";
 import { DistributionPrefetch } from "./scheduling/distribution-prefetch.js";
 import { ProgressLedger } from "./strategy/progress-ledger.js";
 
+export async function runDeathRecovery(executor, death) {
+  // A death event starts cancellation asynchronously while the server still
+  // has the player in the death screen. Respawn can arrive before that cancel
+  // settles, so recovery must acquire the executor only after interruption is
+  // complete. NativeExecutor.priority deliberately rejects overlap.
+  await executor.interrupt();
+  if (executor.busy) await executor.interrupt();
+  return executor.priority({ type: "recover_loot", params: { death } }, "death-recovery");
+}
+
 export function createRuntime({ config = loadConfig(), api, strategyProvider, eventBus = new EventBus() } = {}) {
   const client = api || new Agent(config.api.username, config.api.password, { baseUrl: config.api.baseUrl });
   const worldModel = new WorldModel(client, { observationIntervalMs: config.intervals.observationMs });
@@ -49,7 +59,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const input = () => ({ environment: worldModel.latest, events: [...(debugStore.snapshot().timeline || []), ...(debugStore.snapshot().toolCalls || [])], hints: distribution.debugHints, currentPlan: distribution.currentPlan, strategicPlan: strategy.currentPlan, memoryArchive: archive.snapshot() });
   const waitReady = async () => { for (let i = 0; i < 90; i++) { try { const s = (await client.status()).result;if(s?.ready&&s.alive)return s; } catch {} await new Promise(r => setTimeout(r, 1000)); } throw new Error("等待 Agent 就绪超时"); };
   const runDistribution = async (nextTask = false, allowBusy = false, speculative = false, repair = false) => {
-    if (stopped || !active || tacBusy || (!allowBusy && (executor.busy || executor.queueLength))) return;
+    if (stopped || !active || tacBusy || deathEvent || deathRecovery || (!allowBusy && (executor.busy || executor.queueLength))) return;
     if(distribution.modelBlocked?.code==="llm_budget_exhausted"||Date.now()<(distribution.modelBlocked?.retryAt||0))return;
     if (distribution.lastFailure?.error?.code === "api_compatibility_unresolved" && !distribution.lastFailure.manualRetry) {
       eventBus.emit("distribution-blocked", { reason: distribution.lastFailure.error.message, error: distribution.lastFailure.error });
@@ -180,20 +190,61 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   });
   const offAction = eventBus.on("action-end", data => Promise.allSettled([memory.recordAction(data), archive.recordAction(data)]));
   const offHint = eventBus.on("debug-hint", () => { strategy.debugHints = distribution.debugHints;distributionFailureEpoch++;hintRevision++;prefetch.invalidate("人工提示已更新");if (distribution.lastFailure?.error?.code === "api_compatibility_unresolved") distribution.lastFailure.manualRetry = true;if (active) distribute(executor.busy || executor.queueLength > 0, true).catch(error => eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } })); });
-  let deathEvent = null, progressResetPending = false, wasAlive = false;
+  let deathEvent = null, deathInterrupt = Promise.resolve(), deathRecovery = null, progressResetPending = false, wasAlive = false;
   const offDeath = worldModel.events.on("game-event", event => {
     if (event.type === "death") {
       distributionFailureEpoch++;prefetch.invalidate("death");
-      deathEvent = { ...event, dimension: worldModel.latest.status?.dimension }; progressResetPending = true; executor.interrupt().catch(() => {});eventBus.emit("death", event);
-      bridge.run("record_death", { death: deathEvent }).promise.then(outcome => { executor.nativeState = outcome.state; }).catch(error => eventBus.emit("runtime-warning", { type: "death-memory", error: { message: error.message } }));
+      const death = { ...event, dimension: worldModel.latest.status?.dimension };
+      deathEvent = death;
+      progressResetPending = true;
+      executor.cancelPending();
+      deathInterrupt = executor.interrupt().then(async () => {
+        if (deathEvent !== death) return;
+        const outcome = await bridge.run("record_death", { death }).promise;
+        executor.nativeState = outcome.state;
+      }).catch(error => eventBus.emit("runtime-warning", { type: "death-record", error: { message: error.message, code: error.code } }));
+      eventBus.emit("death", event);
     } else if (event.type === "hurt" && !tacBusy) {
       const status = worldModel.latest.status, attacker = event.source_entity?.id || event.likely_attacker?.id || event.likely_attacker?.entity_id;
       const entity = worldModel.latest.entities?.find(e => e.id === attacker);
       if (entity && status && Math.hypot(...status.pos.map((n, i) => n - entity.pos[i])) <= 4) onTac({ urgent: true, kind: "combat", params: { entity_id: entity.id, confirmed_attacker: true } });
     }
   });
-  const tacResponder=new NativeTacResponder({executor,events:eventBus,canRun:()=>active&&!stopped,isAlive:()=>Boolean(worldModel.latest.status?.alive),onBusy:value=>{tacBusy=value;},onDecision:()=>{distributionFailureEpoch++;prefetch.invalidate("tac-priority");}});
+  const tacResponder=new NativeTacResponder({executor,events:eventBus,canRun:()=>active&&!stopped&&!deathEvent&&!deathRecovery,isAlive:()=>Boolean(worldModel.latest.status?.alive),onBusy:value=>{tacBusy=value;},onDecision:()=>{distributionFailureEpoch++;prefetch.invalidate("tac-priority");}});
   const onTac = decision => tacResponder.submit(decision);
+  const recoverPendingDeath = snapshot => {
+    const savedDeath = executor.nativeState?.death;
+    const apiDeath = snapshot.status?.last_death;
+    const latestDeath = apiDeath?.t > (savedDeath?.t || 0) ? { ...apiDeath, dimension: snapshot.status.dimension } : savedDeath;
+    const checkedDeath = executor.nativeState?.lastDeathRecovery?.death?.t;
+    const death = deathEvent || (latestDeath?.t && latestDeath.t === checkedDeath ? null : latestDeath);
+    if (!death || deathRecovery) return deathRecovery;
+    tacBusy = true;
+    executor.pause();
+    deathRecovery = (async () => {
+      await deathInterrupt;
+      if (stopped || (deathEvent && deathEvent !== death)) return;
+      executor.cancelPending();
+      let result = await runDeathRecovery(executor, death);
+      const reason = result?.warning?.code || result?.error?.code || result?.outcome?.result?.reason;
+      if (!stopped && worldModel.latest.status?.alive && (!deathEvent || deathEvent === death) &&
+          ["unreachable", "path_not_found", "not_loaded", "drops_still_present"].includes(reason)) {
+        result = await runDeathRecovery(executor, death);
+      }
+      const outcome = result?.outcome?.result;
+      if (outcome && !outcome.warning) eventBus.emit("death-loot-recovery-complete", { ...outcome, target: death.pos });
+      return result;
+    })().catch(error => eventBus.emit("runtime-warning", { type: "death-recovery", error: { message: error.message, code: error.code } })).finally(() => {
+      if (deathEvent === death) deathEvent = null;
+      deathRecovery = null;
+      tacBusy = false;
+      if (stopped || deathEvent || !worldModel.latest.status?.alive) return;
+      executor.resume();
+      eventBus.emit("respawned", { status: worldModel.latest.status });
+      scheduleQueueEmptyRecheck();
+    });
+    return deathRecovery;
+  };
   return {
     api: client, worldModel, executor, distribution, strategy, reflection, memory, memoryArchive: archive, timing: prefetch, tac: null, debug: { store: debugStore, server: debugServer }, events: eventBus,
     async start({ requireCredentials = true } = {}) {
@@ -218,12 +269,13 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
             strategy.replan(snapshot, { force: true, distribution: distribution.currentPlan }).catch(error => eventBus.emit("strategic-error", { error }));
           }
         }
-        if(alive&&!wasAlive&&(deathEvent||executor.nativeState?.death)&&!tacBusy){tacBusy=true;executor.pause();executor.priority({type:"recover_loot",params:{death:deathEvent||executor.nativeState.death}},"death-recovery").catch(error=>eventBus.emit("runtime-warning",{type:"death-recovery",error:{message:error.message,code:error.code}})).finally(()=>{deathEvent=null;tacBusy=false;executor.resume();});}
+        if (alive && (!wasAlive || deathEvent)) recoverPendingDeath(snapshot);
         wasAlive=alive;
       });
       reflectionTimer=setInterval(() => reflection.summarize(input()).catch(() => {}), config.intervals.reflectionMs || 180000);
       lastStrategicPhase = estimateEarlySurvivalProgress({ environment: worldModel.latest, nativeState: executor.nativeState, progressLedger: progressSnapshot() }).currentIndex;
       strategy.replan(worldModel.latest, { force: true, distribution: null }).catch(error => eventBus.emit("strategic-error", { error }));
+      if (worldModel.latest.status?.alive && worldModel.latest.status?.ready) await recoverPendingDeath(worldModel.latest);
       await distribute(false);
       eventBus.emit("started", { username: config.api.username });
     },
