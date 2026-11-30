@@ -57,6 +57,7 @@ export class DistributionPrefetch {
     const current = this.current;
     if (current && current.runId === data.runId) {
       if (data.batchContinues) {
+        if (this.pendingPlan || this.inflight) this.invalidate("当前任务需要继续下一批", this.executor.activePlanId);
         this.lastFinished = { at: this.now(), type: current.action.type };
         this.current = null;
         return;
@@ -68,11 +69,11 @@ export class DistributionPrefetch {
       this.current = null;
     }
   }
-  invalidate(reason) {
+  invalidate(reason, preservePlanId) {
     this.revision++; this.pendingPlan = null;
     this.requested.clear(); this.retryAt = this.now() + 1000;
     if (["generating", "queued", "ready"].includes(this.lastDecision?.status)) this.lastDecision = { ...this.lastDecision, status: "discarded", reason };
-    this.executor.discardPrefetched?.(reason);
+    this.executor.discardPrefetched?.(reason, preservePlanId);
   }
   remaining() {
     const current = this.current;
@@ -110,7 +111,7 @@ export class DistributionPrefetch {
     this.state = { work, generation, forecast: this.lastDecision, lastHandoff: this.lastHandoff, counts: { ...this.model.data.counts }, queued, generating: this.inflight };
     if (!work?.ready || work.stalled || !finite(work.lowerMs) || work.lowerMs > generation.leadMs || queued || this.inflight || this.now() < this.retryAt || !this.canPrefetch()) return;
     const pending = this.executor.queue.filter(ordinary), frontier = pending.at(-1) || this.executor.running, key = itemKey(frontier);
-    if (hasSurveyGoal(this.executor.running.action) || hasSurveyGoal(frontier.action)) return;
+    if (this.executor.running.resumedBatch || hasSurveyGoal(this.executor.running.action) || hasSurveyGoal(frontier.action)) return;
     if (this.requested.has(key)) return;
     this.requested.add(key); if (this.requested.size > 100) { this.requested.clear(); this.requested.add(key); }
     this.inflight = true; const revision = this.revision;

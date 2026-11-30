@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {NativeBridge} from '../src/native/bridge.js';
 import {NativeDistribution} from '../src/native/distribution.js';
+import {NativeExecutor} from '../src/native/executor.js';
 import {EventBus} from '../src/core/events.js';
 
 async function scenario(world,run,saved={}){
@@ -13,10 +14,10 @@ async function scenario(world,run,saved={}){
   const bridge=new NativeBridge({api:world.api,stateFile,executable:process.env.NATIVE_TEST_EXE});
   try{await run(bridge);}finally{bridge.close();await rm(dir,{recursive:true,force:true});}
 }
-function surface({full=false,busy=false}={}){
+function surface({full=false,busy=false,experienceAfterMoves=false}={}){
   let pos=[.5,64,.5],pending=0,moveRequests=0;const moves=[],queries=[],progress=[];
   const api={async request(url,{body={}}={}){
-    if(url==='/status')return {ok:true,result:{pos,alive:true,ready:true,health:20,food:20,dimension:'overworld',busy:pending-->0?'use_item':null}};
+    if(url==='/status')return {ok:true,result:{pos,alive:true,ready:true,health:20,food:20,dimension:'overworld',xp_level:experienceAfterMoves?moves.length:0,busy:pending-->0?'use_item':null}};
     if(url==='/inventory')return {ok:true,result:{items:[{name:'leather',count:1}],empty_slots:full?0:30}};
     if(url==='/get_block'){queries.push(body.pos);return {ok:true,result:{name:body.pos[1]<64?'grass_block':body.pos[1]===64?'leaf_litter':'air'}};}
     if(url==='/find_blocks')return {ok:true,result:{blocks:[]}};
@@ -39,6 +40,26 @@ test('a rejected busy request waits for the server lock and then resumes exactly
 });
 test('a full inventory with space in the target stack does not abandon surface gathering',async()=>{
   const w=surface({full:true});await scenario(w,async b=>{const out=await b.run('gather_resources',{surveyId:'stack-room',maxNodes:1,targets:[{item:'leather',count:2}]}).promise;assert.equal(out.result.warning,false);assert.equal(out.result.stopReason,'node_batch_complete');assert.equal(w.moves.length,1);});
+});
+
+test('compiled survey batches flow through the executor until a live experience target is met', async () => {
+  const world = surface({experienceAfterMoves:true});
+  await scenario(world, async bridge => {
+    const eventBus = new EventBus(), outcomes = [], warnings = [];
+    const executor = new NativeExecutor({bridge,eventBus});
+    eventBus.on('action-end', data => { if(data.action.type==='gather_resources')outcomes.push(data.result.stopReason); });
+    eventBus.on('action-warning', data => warnings.push(data.warning.code));
+    const idle = new Promise(resolve => eventBus.on('native-idle', resolve));
+    executor.enqueuePlan({planId:'survey-batches',tasks:[{id:'same-survey',actions:[
+      {type:'gather_resources',params:{surveyId:'xp-test',minXpLevel:2,maxNodes:1}},
+      {type:'mark_anchor',params:{name:'survey-complete'}}
+    ]}]});
+    await idle;
+    assert.deepEqual(outcomes,['node_batch_complete','node_batch_complete','target_reached']);
+    assert.deepEqual(warnings,[]);
+    assert.equal(world.moves.length,2);
+    assert.ok(executor.nativeState.anchors['survey-complete']);
+  });
 });
 test('an invalid old DFS landing is retired locally while survey progress is preserved',async()=>{
   const w=surface(),visited={};for(const [dx,dz]of [[1,0],[-1,0],[0,1],[0,-1]])for(let i=0;i<=8;i++)visited[JSON.stringify([dx*i,64,dz*i])]=1;

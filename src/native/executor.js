@@ -9,13 +9,26 @@ export function hasSurveyGoal(action) {
     && (Boolean(action.params?.targets?.length) || action.params?.minXpLevel > 0);
 }
 
-function nextBatch(item, result) {
+function branchAdvanced(previous, current) {
+  if (!previous || !current) return false;
+  for (const field of ["branchHub", "branchSign", "branchStep"]) {
+    if (!Number.isSafeInteger(previous[field]) || !Number.isSafeInteger(current[field])) return false;
+    if (previous[field] !== current[field]) return current[field] > previous[field];
+  }
+  return false;
+}
+
+function nextBatch(item, result, nativeState) {
   if (!item.batchId || result?.warning) return null;
   const { action } = item;
   const { stopReason } = result || {};
   const warning = (code, message) => ({ warning: { code, message, result } });
   if (action.type === "fishbone_mine" && stopReason === "resume_required") {
-    if (!Number.isInteger(result.completed) || result.completed <= 0) {
+    const laneId = action.params?.laneId ?? action.params?.anchor ?? "1";
+    const previous = nativeState?.fishboneRoutes?.[`fishbone:${laneId}`];
+    const advanced = Number.isSafeInteger(result.completed) && result.completed > 0
+      || branchAdvanced(previous, result.route);
+    if (!advanced || (result.laneId != null && result.laneId !== laneId)) {
       return warning("fishbone_no_progress", "本批鱼骨施工没有新增进度，保留矿道断点");
     }
     return { action };
@@ -26,8 +39,10 @@ function nextBatch(item, result) {
   }
   if (stopReason !== "node_batch_complete") return null;
   const { surveyId, nodesVisited } = result;
+  const surveys = action.type === "explore_cave" ? nativeState?.caveSurveys : nativeState?.resourceSurveys;
+  const savedVisits = Object.keys(surveys?.[surveyId]?.visitedCells || {}).length;
   if (typeof surveyId !== "string" || !surveyId || !Number.isSafeInteger(nodesVisited)
-      || nodesVisited <= (item.surveyCheckpoint?.nodesVisited ?? 0)
+      || nodesVisited <= Math.max(savedVisits, item.surveyCheckpoint?.nodesVisited ?? 0)
       || (item.surveyCheckpoint && surveyId !== item.surveyCheckpoint.surveyId)) {
     return warning("survey_no_progress", "探索批次没有推进原记录，已保留探索断点");
   }
@@ -90,13 +105,14 @@ export class NativeExecutor {
       if (progress.phase === "preflight") this.events.emit("action-preflight", { ...progress, ok: !progress.missing?.length, source: item.source });
     } });this.handle = handle;
     handle.promise.then(outcome => {
-      const batch = nextBatch(item, outcome.result);
+      const batch = nextBatch(item, outcome.result, this.nativeState);
       item.outcome = outcome;this.completedActions += batch?.action ? 0 : 1;item.resolve?.(outcome);this.nativeState=outcome.state;this.events.emit("native-state", outcome.state);
       this.events.emit("action-end", { action: item.action, actionIndex: item.actionIndex || 0, taskLast: item.taskLast && !batch, source: item.source, planId: item.planId, taskId: item.task?.id || null, task: item.task, result: outcome.result, continuation: batch?.action, durationMs: Date.now() - item.startedAt, queueWaitMs: item.startedAt - item.queuedAt });
       if (batch?.action) {
         item.batchContinues = true;
         item.task.actions[item.actionIndex] = batch.action;
-        this.queue.unshift({ ...item, ...batch, batchContinues: false, retryCount: 0, outcome: null, queuedAt: Date.now(), prefetchedFor: null });
+        this.queue.unshift({ ...item, ...batch, resumedBatch: true, batchContinues: false, retryCount: 0, outcome: null, queuedAt: Date.now(), prefetchedFor: null });
+        this.discardPrefetched("当前任务需要继续下一批", item.planId);
         this.events.emit("action-batch-continued", { action: batch.action, taskId: item.task.id, planId: item.planId, result: outcome.result });
       } else if (batch?.warning) {
         item.warning = batch.warning;
@@ -170,9 +186,10 @@ export class NativeExecutor {
     return { outcome: item.outcome, error: item.error ? errorData(item.error) : null, warning: item.warning || null };
   }
   cancelPending() { this.queue = [];this.queuedPlan = null; }
-  discardPrefetched(reason) {
-    const discarded = new Set(this.queue.filter(item => item.prefetchedFor).map(item => item.planId));
-    this.queue = this.queue.filter(item => !item.prefetchedFor);
+  discardPrefetched(reason, preservePlanId) {
+    const shouldDiscard = item => item.prefetchedFor && item.planId !== preservePlanId;
+    const discarded = new Set(this.queue.filter(shouldDiscard).map(item => item.planId));
+    this.queue = this.queue.filter(item => !shouldDiscard(item));
     if (discarded.has(this.queuedPlan?.planId)) this.queuedPlan = null;
     if (discarded.size) this.events.emit("distribution-plan-discarded", { planIds: [...discarded], reason });
   }

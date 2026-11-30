@@ -243,18 +243,19 @@ test("recoverable script warnings stop dependent actions and are surfaced separa
   assert.equal(warning.warning.code, "site_unavailable");
 });
 
-test("incomplete fishbone work stops every queued job and preserves its exact lane task", async () => {
+test("fishbone without verified batch progress reports its lane and stops dependent work", async () => {
   const { EventBus } = await import("../src/core/events.js");
-  const events = new EventBus();let calls=0,incomplete;
-  events.on("task-incomplete", data => { incomplete=data; });
+  const events = new EventBus();let calls=0;
+  const warned = new Promise(resolve => events.on("action-warning", resolve));
   const bridge={run:()=>({promise:Promise.resolve({result:{laneId:"2",targetReached:false,stopReason:"resume_required",origin:[0,40,0],mainEnd:[12,40,0],route:{phase:"branches"}},state:{}}),cancel:async()=>{}})};
   const executor=new NativeExecutor({bridge,eventBus:events});
-  executor.enqueuePlan({planId:"lane-plan",tasks:[{id:"lane-2",title:"魚骨2号线",actions:[{type:"fishbone_mine",params:{laneId:"2"}},{type:"workshop",params:{mode:"craft",items:[{item:"torch",count:4}]}}]},{id:"other",title:"别的工作",actions:[{type:"inspect_state",params:{}}]}]});
+  executor.enqueuePlan({planId:"lane-plan",tasks:[{id:"lane-2",title:"魚骨2号线",actions:[{type:"fishbone_mine",params:{laneId:"2"}},{type:"workshop",params:{mode:"craft",items:[{item:"torch",count:4}]}}]}]});
   executor.bridge={run:()=>{calls++;return {promise:Promise.resolve({result:{},state:{}}),cancel:async()=>{}};}};
-  await new Promise(resolve=>{const timer=setInterval(()=>{if(incomplete){clearInterval(timer);resolve();}},5);});
+  const { task, warning } = await warned;
   await new Promise(resolve=>setTimeout(resolve,20));
-  assert.equal(incomplete.task.id,"lane-2");
-  assert.deepEqual(incomplete.result.origin,[0,40,0]);
+  assert.equal(task.id,"lane-2");
+  assert.equal(warning.code,"fishbone_no_progress");
+  assert.deepEqual(warning.result.origin,[0,40,0]);
   assert.equal(calls,0);
   assert.equal(executor.queueLength,0);
 });

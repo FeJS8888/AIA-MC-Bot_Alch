@@ -284,7 +284,6 @@ export class NativeDistribution {
       return { planId: `hold-${this.continuingTask.id}`, rationale: "工作区施工暂时无新进展，等待环境变化后继续原位置", tasks: [], createdAt: Date.now(), noThink: true };
     }
     if (this.workareaBlocked?.checked) return { planId: `hold-workarea-${this.workareaBlocked.completed}`, rationale: "相同工作区方案已失败，已停止自动重复；等待新策略或人工提示", tasks: [], createdAt: Date.now(), noThink: true };
-    if (this.modelBlocked && (this.modelBlocked.code === "llm_budget_exhausted" || Date.now() < this.modelBlocked.retryAt)) return { tasks: [], rationale: this.modelBlocked.message, budgetBlocked: true };
     this.lastRunAt = Date.now();
     this.running = (async () => {
       const resumeAfterProtection = healingDeferred && this.lastFailure?.error?.code === "survival_priority"
@@ -308,6 +307,9 @@ export class NativeDistribution {
         this.events.emit("distribution-output", { raw: plan, plan, context: { layer: "distribution" } });
         await this.persist();
         return plan;
+      }
+      if (this.modelBlocked && (this.modelBlocked.code === "llm_budget_exhausted" || Date.now() < this.modelBlocked.retryAt)) {
+        return { tasks: [], rationale: this.modelBlocked.message, budgetBlocked: true };
       }
       const failedTask = this.lastFailure?.at && Date.now() - this.lastFailure.at < 120000 ? this.lastFailure.task : null;
       // A newly started continuation is authoritative even when a previous
