@@ -1,5 +1,46 @@
+import { analyzeCraftingPlan } from "../action/crafting-tree.js";
+
 const PICKAXES = ["wooden", "stone", "iron", "diamond", "netherite"];
 const DIRECTIONS = ["x", "-x", "z", "-z"];
+const WOOD_TYPES = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak"];
+
+function orderedCraftActions(plan, inventory) {
+  const stock = new Map();
+  for (const item of inventory.items || []) {
+    const name = String(item.name || "").replace(/^minecraft:/, "");
+    stock.set(name, (stock.get(name) || 0) + Number(item.count || 0));
+  }
+  const woodScore = wood => (stock.get(`${wood}_planks`) || 0)
+    + 4 * ((stock.get(`${wood}_log`) || 0) + (stock.get(`${wood}_wood`) || 0));
+  const woodType = WOOD_TYPES.reduce((best, wood) => woodScore(wood) > woodScore(best) ? wood : best, "oak");
+  const steps = [];
+  const visit = node => {
+    for (const child of node.children || []) visit(child);
+    if (!["craft", "smelt"].includes(node.type) || !node.recipe) return;
+    const amount = Math.max(1, Number(node.crafts || 1) * Number(node.outputPerCraft || 1));
+    if (node.type === "smelt") {
+      const source = node.recipe.inputs?.[0]?.item;
+      if (source) steps.push({ type: "smelt", item: source, count: amount });
+      return;
+    }
+    const item = node.item === "planks" ? `${woodType}_planks` : node.item;
+    steps.push({ type: "craft", item, count: amount });
+  };
+  visit(plan.tree);
+
+  const actions = [];
+  for (const step of steps) {
+    const last = actions.at(-1);
+    if (step.type === "smelt") {
+      actions.push({ type: "workshop", params: { mode: "smelt", item: step.item, count: step.count } });
+    } else if (last?.type === "workshop" && last.params.mode === "craft") {
+      last.params.items.push({ item: step.item, count: step.count });
+    } else {
+      actions.push({ type: "workshop", params: { mode: "craft", items: [{ item: step.item, count: step.count }] } });
+    }
+  }
+  return actions;
+}
 
 export function isCovered(snapshot) {
   const column = snapshot.spatial?.ownColumn;
@@ -33,6 +74,7 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   const rawIron = count("raw_iron");
   const fuel = (count("coal") + count("charcoal")) * 8 + wood * 1.5 + count("stick") * 0.5;
   const craft = item => ({ type: "craft", params: { item, count: 1 } });
+  const workshopCraft = plan => orderedCraftActions(plan, inventory);
   const mine = (types, targetCount, exploreSteps) => ({
     type: "mine_vein", params: { types, targetCount, radius: 9, exploreSteps, localSearch: true }
   });
@@ -46,8 +88,26 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   const covered = isCovered(snapshot);
   const [, y] = status.pos;
   const openAtNight = status.dimension === "overworld" && status.is_day === false && !covered && y >= 45;
-  const tableNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "crafting_table" && block.dist <= 8);
   const topUpWood = (target, exploreSteps = 4) => ({ type: "chop_tree", params: { targetCount: target, radius: 32, exploreSteps } });
+  const nearbyFacilities = (snapshot.facilities?.blocks || []).filter(block => block.dist <= 8).map(block => block.name);
+  const planningInventory = {
+    ...inventory,
+    items: [...(inventory.items || []), ...["crafting_table", "furnace"]
+      .filter(name => nearbyFacilities.includes(name) && !stock.has(name))
+      .map(name => ({ name, count: 1 }))]
+  };
+  const woodPlan = analyzeCraftingPlan("wooden_pickaxe", 1, planningInventory);
+  const rawLogDeficit = plan => plan.missing
+    .filter(entry => entry.item === "log" && entry.reason === "raw_resource")
+    .reduce((sum, entry) => sum + entry.missing, 0);
+  const woodGatherTaskFor = (plan, exploreSteps = 4) => {
+    const deficit = rawLogDeficit(plan);
+    if (!deficit) return null;
+    const action = topUpWood(Math.max(3, logs + deficit), exploreSteps);
+    return failedActions.has(JSON.stringify(action)) ? null : action;
+  };
+  const woodGatherTask = (exploreSteps = 4) => woodGatherTaskFor(woodPlan, exploreSteps);
+  const failedWorkshop = plan => workshopCraft(plan).some(action => failedActions.has(JSON.stringify(action)));
 
   if (tier >= 2) {
     if (openAtNight) return choose("夜间转入地下作业", ...stairs("staircase_down", 4));
@@ -66,30 +126,33 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     return choose("利用现有铜料补齐探索护甲", ...options);
   }
   if (tier === -1) {
-    const tableCost = count("crafting_table") || tableNearby ? 0 : 4;
-    const handleCost = count("stick") >= 2 ? 0 : 2;
-    const task = choose("补齐可用的镐",
-      ...(wood >= tableCost + handleCost ? [
-        ...(stockIron >= 3 ? [craft("iron_pickaxe")] : []),
-        ...(stone >= 3 ? [craft("stone_pickaxe")] : []),
-        ...(wood >= tableCost + handleCost + 3 ? [craft("wooden_pickaxe")] : [])
-      ] : []));
-    if (task) return task;
+    for (const item of ["iron_pickaxe", "stone_pickaxe"]) {
+      const plan = analyzeCraftingPlan(item, 1, planningInventory);
+      if (plan.ok && !failedWorkshop(plan)) return { title: `按配方 DAG 顺序合成${item === "iron_pickaxe" ? "铁镐" : "石镐"}`, actions: workshopCraft(plan) };
+    }
+    if (woodPlan.ok) {
+      const actions = workshopCraft(woodPlan);
+      if (!failedWorkshop(woodPlan)) return { title: "按配方 DAG 顺序合成木镐", actions };
+    }
   }
   if (tier === 0 && stone >= 3 && (count("stick") >= 2 || wood >= 2)) {
-    const task = choose("合成石镐", craft("stone_pickaxe"));
-    if (task) return task;
+    const plan = analyzeCraftingPlan("stone_pickaxe", 1, planningInventory);
+    if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成石镐", actions: workshopCraft(plan) };
+    if (!plan.ok && failedWorkshop(plan)) return null;
+    const action = woodGatherTaskFor(plan);
+    if (action) return { title: "取得石镐 DAG 所需的木料", actions: [action] };
   }
   if (tier === 1 && stockIron >= 3 && (count("stick") >= 2 || wood >= 2)) {
-    const task = choose("合成铁镐", craft("iron_pickaxe"));
-    if (task) return task;
+    const plan = analyzeCraftingPlan("iron_pickaxe", 1, planningInventory);
+    if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成铁镐", actions: workshopCraft(plan) };
+    if (!plan.ok && failedWorkshop(plan)) return null;
+    const action = woodGatherTaskFor(plan);
+    if (action) return { title: "取得铁镐 DAG 所需的木料", actions: [action] };
   }
   const hostileDistance = Number(status.nearest_hostile?.dist ?? Infinity);
   if (tier === -1 && openAtNight && status.health >= 16 && hostileDistance > 8) {
-    const task = choose("夜间就近补开局木料", {
-      type: "chop_tree",
-      params: { targetCount: Math.max(3, logs + 2), radius: 10, exploreSteps: 0 }
-    });
+    const action = woodGatherTask(0);
+    const task = action ? { title: "夜间按 DAG 缺口补开局木料", actions: [action] } : null;
     if (task) return task;
   }
   if (openAtNight || (!covered && Number(status.health) < 10 && y >= 45)) {
@@ -105,15 +168,25 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
         target: [Math.floor(status.pos[0]) + column.dx, Math.floor(y) + 1, Math.floor(status.pos[2]) + column.dz],
         construct: false
       } }));
-    return choose("取得第一批木料", topUpWood(Math.max(3, logs + 2)), ...climbs);
+    const action = woodGatherTask();
+    if (action) return { title: "取得 DAG 所需的第一批木料", actions: [action] };
+    return choose("取得第一批木料", ...climbs);
   }
   if (tier === 0) {
     if (stone < 3) return choose("取得石镐石料", mine(["stone", "deepslate"], 3, 2), ...stairs("staircase_down", 3));
-    if (count("stick") < 2 && wood < 2) return choose("补石镐木料", topUpWood(logs + 2));
+    const plan = analyzeCraftingPlan("stone_pickaxe", 1, planningInventory);
+    if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成石镐", actions: workshopCraft(plan) };
+    if (failedWorkshop(plan)) return null;
+    const action = woodGatherTaskFor(plan);
+    if (action) return { title: "补齐石镐 DAG 木料", actions: [action] };
     return null;
   }
   if (stockIron >= 3) {
-    return count("stick") < 2 && wood < 2 ? choose("补铁镐木料", topUpWood(logs + 2)) : null;
+    const plan = analyzeCraftingPlan("iron_pickaxe", 1, planningInventory);
+    if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成铁镐", actions: workshopCraft(plan) };
+    if (failedWorkshop(plan)) return null;
+    const action = woodGatherTaskFor(plan);
+    return action ? { title: "补齐铁镐 DAG 木料", actions: [action] } : null;
   }
   const needed = 3 - stockIron;
   const furnaceNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "furnace" && block.dist <= 8);
