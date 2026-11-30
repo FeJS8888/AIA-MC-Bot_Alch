@@ -10,6 +10,7 @@ export { StrategyEngine } from "./strategy/strategy-engine.js";
 export { StrategicEngine } from "./strategy/strategic-engine.js";
 export { ActionExecutor, PlanRunner } from "./action/action-executor.js";
 export { TacController } from "./tac/tac-controller.js";
+export { AIProvider, AI_PRIORITY } from "./llm/ai-provider.js";
 export { MemoryArchive } from "./memory/memory-archive.js";
 export { DeathLootRecovery } from "./recovery/death-loot-recovery.js";
 export { normalizeEquipParams } from "./action/equip-normalizer.js";

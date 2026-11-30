@@ -3,6 +3,7 @@ import { loadConfig, assertCredentials } from "./config.js";
 import { EventBus } from "./core/events.js";
 import { WorldModel } from "./core/world-model.js";
 import { HeuristicStrategyProvider, OpenAICompatibleProvider } from "./llm/provider.js";
+import { AIProvider } from "./llm/ai-provider.js";
 import { StrategyEngine } from "./strategy/strategy-engine.js";
 import { StrategicEngine } from "./strategy/strategic-engine.js";
 import { ActionExecutor, PlanRunner, LONG_WORK_ACTIONS } from "./action/action-executor.js";
@@ -26,14 +27,14 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const llmProvider = config.llm.baseUrl && config.llm.apiKey && config.llm.model
     ? new OpenAICompatibleProvider({ ...config.llm, onTrace: trace => eventBus.emit("llm-trace", trace), providerName: "distribution" })
     : null;
-  const provider = strategyProvider || llmProvider || new HeuristicStrategyProvider();
+  const provider = new AIProvider(strategyProvider || llmProvider || new HeuristicStrategyProvider(), { fallbackProvider: llmProvider, onTrace: trace => eventBus.emit("ai-provider-trace", trace) });
   const routeMemory = new RouteMemory({ filePath: config.routes?.filePath || null });
   const memory = new StrategyMemory({ filePath: config.memory?.filePath || null });
   const memoryArchive = new MemoryArchive({ filePath: config.memoryArchive?.filePath || null, eventBus });
   const distribution = new StrategyEngine({ provider, eventBus, minReplanMs: config.intervals.strategyMinReplanMs || 5000, routeMemory, memory, memoryArchive });
   const strategy = new StrategicEngine({ provider, eventBus, minReplanMs: STRATEGIC_INTERVAL_MS, routeMemory, memory, memoryArchive, filePath: config.runtimeState?.filePath || null });
   const runner = new PlanRunner({ executor, eventBus });
-  const reflection = new ReflectionEngine({ provider: llmProvider || (strategyProvider?.createReflection ? strategyProvider : null), eventBus, minIntervalMs: config.intervals.reflectionMinMs || 90000 });
+  const reflection = new ReflectionEngine({ provider: (llmProvider || strategyProvider?.createReflection) ? provider : null, eventBus, minIntervalMs: config.intervals.reflectionMinMs || 90000 });
   const recordMemory = data => Promise.allSettled([memory.recordAction(data), memoryArchive.recordAction(data)]).then(results => {
     for (const result of results) if (result.status === "rejected") eventBus.emit("runtime-warning", { type: "memory-save", error: { message: result.reason?.message || String(result.reason) } });
   });
@@ -46,7 +47,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const offArchiveHint = eventBus.on("debug-hint", hint => memoryArchive.upsert({ kind: "hint", key: `user:${hint.text}`, summary: hint.text, importance: 1, source: "user", tags: ["user", "hint"] }).catch(error => eventBus.emit("runtime-warning", { type: "memory-save", error: { message: error.message } })));
   const deathLoot = new DeathLootRecovery({ api: client, executor, worldModel, eventBus });
   const skills = createSkills({ api: client, worldModel, executor, routeMemory });
-  const tac = new TacController({ api: client, worldModel, executor, eventBus, intervalMs: config.intervals.tacMs, provider: llmProvider || provider, pve: skills.pve });
+  const tac = new TacController({ api: client, worldModel, executor, eventBus, intervalMs: config.intervals.tacMs, provider, pve: skills.pve });
   executor.registerSkillAction("jump_attack", (params, onProgress, controls) => skills.pve.jumpAttack(params, controls));
   for (const [action, mode] of [["chop_tree", "chop_tree"], ["mine_vein", "mine_vein"], ["fishbone_mine", "fishbone"]]) {
     executor.registerSkillAction(action, (params, onProgress, controls) => skills.work.run({ ...params, mode }, { ...controls, onProgress }));

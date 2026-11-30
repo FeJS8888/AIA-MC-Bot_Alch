@@ -61,7 +61,8 @@ export class ReflectionEngine {
       const failures = (input.events || []).filter(e => ["action-error", "action-warning", "distribution-error", "error"].includes(e.type) || e.layer === "action" && e.type === "error");
       const fingerprint = JSON.stringify(failures.slice(-3).map(e => [e.at, e.error?.code, e.detail]));
       const needsModel = !budgetSession || failures.length > 0 && fingerprint !== this.lastFailureFingerprint;
-      const result = needsModel && this.provider?.createReflection ? await this.provider.createReflection(input) : heuristicSummary(input);
+      const supportsReflection = this.provider?.supports?.("createReflection") ?? typeof this.provider?.createReflection === "function";
+      const result = needsModel && supportsReflection ? await this.provider.createReflection(input) : heuristicSummary(input);
       this.lastFailureFingerprint = fingerprint;
       this.document = String(result.document || "");
       this.lessons = Array.isArray(result.lessons) ? result.lessons.map(String) : [];
