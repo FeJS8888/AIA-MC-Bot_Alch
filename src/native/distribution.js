@@ -259,7 +259,7 @@ export class NativeDistribution {
       this.workareaRetryAt = 0;
       if (this.lastFailure?.error?.code === "workarea_stalled") this.lastFailure = null;
     }
-    if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation) {
+    if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation && !this.warningBlocked) {
       for (const [key, until] of this.localFailures) if (until <= Date.now()) this.localFailures.delete(key);
       const task = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()));
       if (task) {

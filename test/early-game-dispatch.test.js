@@ -17,15 +17,16 @@ test("the local opening progresses from empty inventory to an iron pickaxe", () 
     [{}, "chop_tree"],
     [{ oak_log: 3 }, "wooden_pickaxe"],
     [{ wooden_pickaxe: 1, stick: 2 }, "mine_vein"],
-    [{ wooden_pickaxe: 1, cobblestone: 3, stick: 2 }, "stone_pickaxe"],
+    [{ wooden_pickaxe: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, "stone_pickaxe"],
     [{ stone_pickaxe: 1 }, "mine_vein"],
     [{ stone_pickaxe: 1, raw_iron: 3, cobblestone: 8 }, "furnace"],
     [{ stone_pickaxe: 1, raw_iron: 3, furnace: 1, charcoal: 1 }, "raw_iron"],
-    [{ stone_pickaxe: 1, iron_ingot: 3, stick: 2 }, "iron_pickaxe"]
+    [{ stone_pickaxe: 1, iron_ingot: 3, stick: 2, crafting_table: 1 }, "iron_pickaxe"]
   ];
   for (const [inventory, expected] of stages) {
     const action = selectEarlyGameWork(snapshot(inventory)).actions[0];
-    assert.equal(action.params.item || action.type, expected);
+    const actual = action.type === "workshop" && action.params.items ? action.params.items[0].item : action.params.item || action.type;
+    assert.equal(actual, expected);
   }
   assert.equal(selectEarlyGameWork(snapshot({ iron_pickaxe: 1 })), null);
 });
@@ -38,7 +39,8 @@ test("night above Y=40 uses actual overhead cover before requesting descent", ()
 
 test("after tool loss, use spare materials to replace the pickaxe before mining", () => {
   const stock = { crafting_table: 1, iron_ingot: 3, stick: 2 };
-  assert.equal(selectEarlyGameWork(snapshot(stock)).actions[0].params.item, "iron_pickaxe");
+  assert.equal(selectEarlyGameWork(snapshot(stock)).actions[0].type, "workshop");
+  assert.equal(selectEarlyGameWork(snapshot(stock)).actions[0].params.items[0].item, "iron_pickaxe");
   const empty = snapshot({}, { is_day: false, nearest_hostile: { dist: 2 } });
   assert.equal(selectEarlyGameWork(empty).actions[0].type, "chop_tree");
 });
@@ -49,8 +51,19 @@ test("a nighttime opening crafts the next pickaxe as soon as its materials are r
   assert.equal(wooden.type, "chop_tree");
   assert.equal(wooden.params.exploreSteps, 0);
 
-  const stone = selectEarlyGameWork(snapshot({ wooden_pickaxe: 1, cobblestone: 3, stick: 2 }, night)).actions[0];
-  assert.equal(stone.params.item, "stone_pickaxe");
+  const stone = selectEarlyGameWork(snapshot({ wooden_pickaxe: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, night)).actions[0];
+  assert.equal(stone.type, "workshop");
+  assert.equal(stone.params.items[0].item, "stone_pickaxe");
+});
+
+test("a completed wood DAG stops gathering, and a failed craft does not grow the chop target", () => {
+  const inventory = snapshot({ oak_log: 52 });
+  const action = selectEarlyGameWork(inventory).actions[0];
+  assert.equal(action.type, "workshop");
+  assert.deepEqual(action.params.items, [{ item: "wooden_pickaxe", count: 1 }]);
+
+  const failed = new Set([JSON.stringify(action)]);
+  assert.equal(selectEarlyGameWork(inventory, undefined, failed), null);
 });
 
 test("a failed local search chooses a bounded iron descent even when the model is blocked", async () => {
