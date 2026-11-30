@@ -121,6 +121,28 @@ J Engine::survive(const J& p){
         return {{"protected",!deferHealing},{"stopReason",reason},{"kind",kind},{"moves",moves},{"health",health}};
       }
       lastHealingAt=0;
+      if(shield){
+        J creeper;
+        double closestCreeper=4.5;
+        for(const auto& entity:threats){
+          if(name(entity)!="creeper"||!entity.value("visible",true)||!entity.value("line_of_sight",true)||!entity.value("has_line_of_sight",true))continue;
+          double squared=0;
+          for(int i=0;i<3;i++)squared+=std::pow(entity["pos"][i].get<double>()-s["pos"][i].get<double>(),2);
+          const double d=std::sqrt(squared);
+          if(d<=closestCreeper){closestCreeper=d;creeper=entity;}
+        }
+        if(creeper.is_object()){
+          // Face the blast without sending movement along an unchecked heading.
+          const double dx=creeper["pos"][0].get<double>()-s["pos"][0].get<double>();
+          const double dz=creeper["pos"][2].get<double>()-s["pos"][2].get<double>();
+          api("look",{{"yaw",std::atan2(-dx,-dz)},{"pitch",0}});
+          api("posture",{{"shield",true}});
+          if(!holding)progress("protection_hold",{{"kind","creeper"},{"entityId",creeper.value("id",-1)},{"pos",s["pos"]},{"shield",true}});
+          holding=true;
+          std::this_thread::sleep_for(std::chrono::milliseconds(150));
+          continue;
+        }
+      }
       if(shield)api("posture",{{"shield",true}});
       const double ex=closest["pos"][0].get<double>()-s["pos"][0].get<double>(),ez=closest["pos"][2].get<double>()-s["pos"][2].get<double>();api("look",{{"yaw",std::atan2(-ex,-ez)},{"pitch",0}});
       P feet=point(s["pos"]);std::string geometry=jp(feet).dump()+threats.dump();if(geometry!=lastGeometry){blocked.clear();lastGeometry=geometry;}
@@ -147,7 +169,8 @@ J Engine::survive(const J& p){
         if(!safe){blocked.insert({feet,q});continue;}
         // This is a verified dry escape corridor. Sprint away instead of
         // standing in attack cooldowns or asking the model for each step.
-        api("posture",J::object());double dx=q[0]-s["pos"][0].get<double>()+.5,dz=q[2]-s["pos"][2].get<double>()+.5;
+        const double dx=q[0]-s["pos"][0].get<double>()+.5,dz=q[2]-s["pos"][2].get<double>()+.5;
+        api("posture",J::object());
         try{api("control",{{"forward",true},{"sprint",true},{"jump",q[1]>feet[1]},{"yaw",std::atan2(-dx,-dz)},{"ms",std::clamp(int(std::hypot(dx,dz)/7.0*1000),140,1800)},{"stop_on",J::array({"death"})}});}catch(const Failure&e){if(e.code=="dead"||e.code=="cancelled")throw;blocked.insert({feet,q});}
         s=status(false);if(shield)api("posture",{{"shield",true}});if(point(s["pos"])!=feet){moves++;moved=true;holding=false;protection["lastPos"]=s["pos"];save();progress("protection_retreat",{{"kind",kind},{"moves",moves},{"pos",s["pos"]},{"threats",threats.size()}});break;}blocked.insert({feet,q});
       }

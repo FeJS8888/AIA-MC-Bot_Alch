@@ -131,8 +131,10 @@ J Engine::explore(const J& p){
           if(!entity.contains("pos")||!entity.value("visible",true)||!entity.value("line_of_sight",true))continue;
           const double d=caveEntityDistance(s,entity);if(d<nearest){nearest=d;target=entity;}
         }
-        cautiousAdvance=!target.is_null();
-        if(cautiousAdvance&&nearest<=3.6&&std::abs(point(target["pos"])[1]-feet[1])<=1){
+        // A nearby mob may be hidden behind a wall. Stay on one-cell steps
+        // until a visible target can be engaged or the threat leaves range.
+        cautiousAdvance=true;
+        if(nearest<=3.6&&std::abs(point(target["pos"])[1]-feet[1])<=1){
           const int targetId=target.value("id",-1);
           if(targetId<0||!engagedHere.insert(targetId).second){
             reason="cave_threat_blocked";break;
@@ -141,7 +143,7 @@ J Engine::explore(const J& p){
           combat({{"entity_id",targetId}});
           continue;
         }
-        if(cautiousAdvance)progress("cave_cautious_advance",{{"nearestHostile",name(target)},{"distance",nearest},{"maxStep",1}});
+        progress("cave_cautious_advance",{{"nearestHostile",target.is_null()?name(nearby):name(target)},{"distance",target.is_null()?nearby.value("dist",999.0):nearest},{"visible",!target.is_null()},{"maxStep",1}});
       }
       if(!cautiousAdvance)sweepVisibleOres(feet);
       feet=point(status()["pos"]);
@@ -171,10 +173,9 @@ J Engine::explore(const J& p){
     }
     }
     s=status();inv=inventory();if(targetsMet(inv,s)){reason="target_reached";break;}
-    // Scan each ray in order, choosing a 6–9 block destination where possible.
-    // Every traversed cell is checked; no blind long-range A* or cliff drops.
+    // Check each cell along the ray. Cave exploration rescans after each step.
     J candidates=J::array();std::vector<P> observations;
-    const int maxAdvance=cautiousAdvance?1:8;
+    const int maxAdvance=cave?1:8;
     for(P d:dirs)for(int r=1;r<=maxAdvance+(cave?1:0);r++)for(int lateral=-1;lateral<=1;lateral++)for(int y=-2;y<=(cave?3:2);y++)observations.push_back(add(feet,{d[0]*r+d[2]*lateral,y,d[2]*r+d[0]*lateral}));
     observe(observations,true);
     for(P d:dirs){P last=feet;J trail=J::array();bool fresh=false;

@@ -313,6 +313,109 @@ test('cave exploration follows dry cells next to water without entering or diggi
   await scenario(world.api,async b=>{const out=await b.run('explore_cave',{caveId:'waterside',maxNodes:8}).promise;assert.equal(out.result.stopReason,'surveyed_reachable_frontier');assert.ok(world.moves.some(p=>p[0]===2.5));assert.ok(world.moves.every(p=>p[2]===.5));assert.equal(world.digs.length,0);});
 });
 
+test('cave exploration lights the entry before moving into a dark corridor', async () => {
+  const world = miningWorld(([x,y,z]) => x===0&&z>=0&&z<=4&&y>=64 ? 'air' : 'stone');
+  const order=[];
+  const request=world.api.request;
+  world.api.request=async(url,options)=>{
+    if(url==='/status')return {ok:true,result:{...((await request(url,options)).result),block_light:0,sky_light:0}};
+    if(url==='/inventory')return {ok:true,result:{items:[
+      {name:'iron_pickaxe',count:1},{name:'shield',count:1},{name:'torch',count:8},
+      {name:'coal',count:32},{name:'cobblestone',count:64},
+    ],armor:{head:{name:'iron_helmet',count:1}},empty_slots:20}};
+    if(url==='/place')order.push(['place',options.body.pos]);
+    if(url==='/move_to')order.push(['move',[options.body.x,options.body.y,options.body.z]]);
+    return request(url,options);
+  };
+  await scenario(world.api,async bridge=>{
+    const out=await bridge.run('explore_cave',{caveId:'dark-entry',maxNodes:1}).promise;
+    assert.equal(out.result.stopReason,'node_batch_complete');
+    const firstMove=order.findIndex(([type])=>type==='move');
+    assert.ok(firstMove>0);
+    assert.ok(order.slice(0,firstMove).some(([type])=>type==='place'));
+  });
+});
+
+test('cave survey advances a single supported cell when a nearby hostile is occluded', async () => {
+  const world=miningWorld(([x,y,z])=>x===0&&z>=0&&z<=5&&y>=64?'air':'stone');
+  const phases=[];
+  const request=world.api.request;
+  world.api.request=async(url,options)=>{
+    if(url==='/get_entities')return {ok:true,result:{entities:[{id:31,name:'zombie',type:'hostile',pos:[.5,64,5.5],visible:false,line_of_sight:false}]}};
+    const reply=await request(url,options);
+    if(url==='/status')reply.result.nearest_hostile={name:'zombie',dist:4.5};
+    return reply;
+  };
+  await scenario(world.api,async bridge=>{
+    const out=await bridge.run('explore_cave',{caveId:'occluded-mob',maxNodes:1},{onProgress:event=>phases.push(event.phase)}).promise;
+    assert.equal(out.result.stopReason,'node_batch_complete');
+    assert.ok(phases.includes('cave_cautious_advance'));
+    assert.equal(world.moves.length,1);
+    assert.deepEqual(world.moves[0],[.5,64,1.5]);
+    assert.deepEqual(world.digs,[]);
+  });
+});
+
+test('cave exploration stops at a cliff edge and returns only on verified supports', async () => {
+  const world=miningWorld(([x,y,z])=>{
+    if(x===0&&z===0&&y>=64)return 'air';
+    if(x===0&&z===1&&y>=64)return 'air';
+    if(x===0&&z>=2&&y>=56)return 'air';
+    return 'stone';
+  });
+  await scenario(world.api,async bridge=>{
+    const out=await bridge.run('explore_cave',{caveId:'cliff-edge',maxNodes:8}).promise;
+    assert.equal(out.result.stopReason,'surveyed_reachable_frontier');
+    assert.ok(world.moves.some(([, , z])=>z===1.5));
+    assert.ok(world.moves.every(([, , z])=>z<=1.5));
+    assert.deepEqual(world.pos,[.5,64,.5]);
+  });
+});
+
+test('cave exploration fights separated zombies one at a time and resumes the same survey', async () => {
+  const world=miningWorld(([x,y,z])=>x===0&&z>=0&&z<=6&&y>=64?'air':'stone');
+  const actions=[];
+  let held='diamond_pickaxe';
+  const defeated=new Set();
+  const enemies=()=>[
+    {id:31,pos:[.5,64,2.5],visible:true},
+    {id:32,pos:[.5,64,world.moves.length?3.5:6.5],visible:world.moves.length>0},
+  ].filter(enemy=>!defeated.has(enemy.id)).map(enemy=>({...enemy,name:'zombie',type:'hostile',line_of_sight:enemy.visible}));
+  const request=world.api.request;
+  world.api.request=async(url,options)=>{
+    if(url==='/get_entities')return {ok:true,result:{entities:enemies()}};
+    if(url==='/posture')return {ok:true,result:{}};
+    if(url==='/equip'){
+      held=options.body.item;
+      return {ok:true,result:{}};
+    }
+    if(url==='/control'){
+      if(!options.body.hit)return {ok:true,result:{}};
+      const target=enemies().find(enemy=>enemy.visible);
+      assert.ok(target,'an attack must have a visible target');
+      actions.push(['hit',target.id]);
+      defeated.add(target.id);
+      return {ok:true,result:{hits:[{entity:{id:target.id}}]}};
+    }
+    const reply=await request(url,options);
+    if(url==='/status'){
+      const nearest=enemies()[0];
+      reply.result.on_ground=true;
+      reply.result.held={name:held,slot:held==='iron_sword'?37:38};
+      reply.result.nearest_hostile=nearest?{name:nearest.name,dist:Math.abs(nearest.pos[2]-world.pos[2])}:null;
+    }
+    if(url==='/inventory')reply.result.items.push({name:'iron_sword',slot:37,count:1});
+    if(url==='/move_to')actions.push(['move',world.pos[2]]);
+    return reply;
+  };
+  await scenario(world.api,async bridge=>{
+    const out=await bridge.run('explore_cave',{caveId:'separated-zombies',maxNodes:2}).promise;
+    assert.equal(out.result.stopReason,'node_batch_complete');
+    assert.deepEqual(actions,[['hit',31],['move',1.5],['hit',32],['move',2.5]]);
+    assert.deepEqual(out.state.caveSurveys['separated-zombies'].stack,[[0,64,0],[0,64,1],[0,64,2]]);
+  });
+});
+
 test('excavation near liquid keeps its separating block rather than rejecting a larger buffer',async()=>{
   const world=miningWorld(([x,y,z])=>x===0&&z===0&&y>=64?'air':x===1&&y===65&&z===2?'lava':'stone');
   await scenario(world.api,async b=>{await b.run('staircase_up',{direction:'x',steps:1}).promise;assert.deepEqual(world.pos,[1.5,65,.5]);assert.ok(!world.digs.some(q=>q.join(',')==='1,65,1'));});

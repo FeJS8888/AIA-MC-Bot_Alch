@@ -42,6 +42,31 @@ test('identical hurt events are not counted as repeated attacks',async()=>{
 test('large health loss is measured relative to observed maximum, not only ten hearts',async()=>{const a=snapshot(),b=snapshot();b.status.health=300;assert.equal((await decisions([a,b])).at(-1).kind,'low_health');});
 test('nearby creeper is an escape condition rather than an invitation to jump at it',async()=>{const s=snapshot();s.entities=[{id:8,name:'creeper',type:'hostile',pos:[3,64,.5]}];assert.equal((await decisions([s]))[0].kind,'creeper');});
 
+test('on a ledge, shield faces the diagonally approaching creeper instead of the closer zombie', async () => {
+  const actions=[];
+  const pos=[.5,64,.5];
+  const creeper={id:8,name:'creeper',type:'hostile',pos:[2.5,64,2.5]};
+  let scans=0;
+  const api={async request(url,{body={}}={}){
+    let result={};
+    if(url==='/status')result={alive:true,ready:true,pos,health:20,food:20,on_ground:true,dimension:'overworld',offhand:{name:'shield'}};
+    else if(url==='/inventory')result={items:[],offhand:{name:'shield',slot:45,count:1},empty_slots:36};
+    else if(url==='/get_entities')result={entities:++scans<=2?[zombie(1,[1.5,64,.5]),creeper]:[]};
+    else if(url==='/get_block')result={name:body.pos.join(',')==='0,63,0'?'stone':'air'};
+    else if(url==='/look'||url==='/posture')actions.push({url,body});
+    else if(url!=='/equip')throw new Error('Unexpected ledge action: '+url);
+    return {ok:true,result};
+  }};
+  await scenario(api,async bridge=>{
+    const out=await bridge.run('survive',{kind:'creeper',entity_id:1}).promise;
+    assert.equal(out.result.stopReason,'protection_safe');
+    assert.equal(out.result.moves,0);
+    assert.deepEqual(actions.map(({url})=>url),['/look','/posture','/look','/posture','/posture']);
+    assert.ok(actions.filter(({url})=>url==='/look').every(({body})=>Math.abs(body.yaw+3*Math.PI/4)<1e-9));
+    assert.deepEqual(actions.filter(({url})=>url==='/posture').map(({body})=>body.shield),[true,true,undefined]);
+  });
+});
+
 function escapeWorld({blocked=false,shortExit=false,liquid=false,clearAfter=Infinity,savedBlocks=[],health=824,food=20,hidden=false,extraItems=[],healthAfterRetreat=health}={}){
   let pos=[.5,64,.5],held='iron_sword',queries=0,foodStatusReads=0;const controls=[],postures=[],digs=[],progress=[],foodsUsed=[];
   const blocks=new Map(savedBlocks.map(q=>[JSON.stringify(q),'cobblestone']));
