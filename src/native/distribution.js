@@ -116,7 +116,12 @@ export class NativeDistribution {
       if (data.action?.type === "navigation_recover" && result.reached === true && coordinateKey(result.pos)) {
         this.lastNavigationRecovery = { target: coordinateKey(data.action.params?.target), position: coordinateKey(result.pos), at: Date.now() };
       }
-      if (data.action?.type === "fishbone_mine" && result.stopReason === "resume_required" && data.task) {
+      if (data.continuation && data.task) {
+        const tail = data.task.actions.slice((data.actionIndex || 0) + 1);
+        this.continuingTask = { ...data.task, actions: [data.continuation, ...tail] };
+        this.resumeExact = true;
+        this.lastFailure = null;
+      } else if (data.action?.type === "fishbone_mine" && result.stopReason === "resume_required" && data.task) {
         this.continuingTask = { ...data.task, actions: [{ type: data.action.type, params: data.action.params || {} }] };
         this.continuationProgress = { ...(this.continuationProgress || {}), oresCollected: result.oresCollected, laneId: result.laneId || data.action.params?.laneId || "1", route: result.route || null, updatedAt: Date.now() };
         this.resumeExact = true;

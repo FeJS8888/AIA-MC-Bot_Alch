@@ -1,4 +1,5 @@
 import { plannedWork, timingProfile } from "./timing-model.js";
+import { hasSurveyGoal } from "../native/executor.js";
 
 const finite = value => typeof value === "number" && Number.isFinite(value);
 const ordinary = item => item && (item.priority || 0) < 100 && !["tac", "death-recovery"].includes(item.source);
@@ -55,6 +56,11 @@ export class DistributionPrefetch {
     if (!ordinary(data)) return;
     const current = this.current;
     if (current && current.runId === data.runId) {
+      if (data.batchContinues) {
+        this.lastFinished = { at: this.now(), type: current.action.type };
+        this.current = null;
+        return;
+      }
       const success = !data.error && !data.warning && !data.incomplete;
       this.model.observeAction({ key: current.key, runId: current.runId, units: current.units, durationMs: data.durationMs, success, errorCode: data.error?.code || data.warning?.code });
       if (success) this.lastFinished = { at: this.now(), type: current.action.type };
@@ -104,6 +110,7 @@ export class DistributionPrefetch {
     this.state = { work, generation, forecast: this.lastDecision, lastHandoff: this.lastHandoff, counts: { ...this.model.data.counts }, queued, generating: this.inflight };
     if (!work?.ready || work.stalled || !finite(work.lowerMs) || work.lowerMs > generation.leadMs || queued || this.inflight || this.now() < this.retryAt || !this.canPrefetch()) return;
     const pending = this.executor.queue.filter(ordinary), frontier = pending.at(-1) || this.executor.running, key = itemKey(frontier);
+    if (hasSurveyGoal(this.executor.running.action) || hasSurveyGoal(frontier.action)) return;
     if (this.requested.has(key)) return;
     this.requested.add(key); if (this.requested.size > 100) { this.requested.clear(); this.requested.add(key); }
     this.inflight = true; const revision = this.revision;

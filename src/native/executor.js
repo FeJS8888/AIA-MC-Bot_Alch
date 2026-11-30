@@ -4,6 +4,38 @@ import { errorData } from "./bridge.js";
 const RETRYABLE_READ_FAILURES = new Set(["network_error", "request_timeout", "api_unavailable", "block_check_failed", "observation_failed"]);
 const RESUMABLE_ACTIONS = new Set(["chop_tree", "mine_vein", "fishbone_mine", "explore_cave", "gather_resources", "move_to", "route_navigate", "staircase_down", "staircase_up", "build_base", "build_house"]);
 
+export function hasSurveyGoal(action) {
+  return ["explore_cave", "gather_resources"].includes(action?.type)
+    && (Boolean(action.params?.targets?.length) || action.params?.minXpLevel > 0);
+}
+
+function nextBatch(item, result) {
+  if (!item.batchId || result?.warning) return null;
+  const { action } = item;
+  const { stopReason } = result || {};
+  const warning = (code, message) => ({ warning: { code, message, result } });
+  if (action.type === "fishbone_mine" && stopReason === "resume_required") {
+    if (!Number.isInteger(result.completed) || result.completed <= 0) {
+      return warning("fishbone_no_progress", "本批鱼骨施工没有新增进度，保留矿道断点");
+    }
+    return { action };
+  }
+  if (!hasSurveyGoal(action)) return null;
+  if (stopReason === "surveyed_reachable_frontier") {
+    return warning("survey_target_unmet", "已探索可达区域，采集或经验目标尚未达到");
+  }
+  if (stopReason !== "node_batch_complete") return null;
+  const { surveyId, nodesVisited } = result;
+  if (typeof surveyId !== "string" || !surveyId || !Number.isSafeInteger(nodesVisited)
+      || nodesVisited <= (item.surveyCheckpoint?.nodesVisited ?? 0)
+      || (item.surveyCheckpoint && surveyId !== item.surveyCheckpoint.surveyId)) {
+    return warning("survey_no_progress", "探索批次没有推进原记录，已保留探索断点");
+  }
+  const { entry, ...params } = action.params;
+  params[action.type === "explore_cave" ? "caveId" : "surveyId"] = surveyId;
+  return { action: { ...action, params }, surveyCheckpoint: { surveyId, nodesVisited } };
+}
+
 export class NativeExecutor {
   constructor({ bridge, eventBus }) {
     this.bridge = bridge; this.events = eventBus; this.queue = []; this.running = null; this.paused = false;
@@ -58,9 +90,20 @@ export class NativeExecutor {
       if (progress.phase === "preflight") this.events.emit("action-preflight", { ...progress, ok: !progress.missing?.length, source: item.source });
     } });this.handle = handle;
     handle.promise.then(outcome => {
-      item.outcome = outcome;this.completedActions++;item.resolve?.(outcome);this.nativeState=outcome.state;this.events.emit("native-state", outcome.state);
-      this.events.emit("action-end", { action: item.action, actionIndex: item.actionIndex || 0, taskLast: item.taskLast, source: item.source, planId: item.planId, taskId: item.task?.id || null, task: item.task, result: outcome.result, durationMs: Date.now() - item.startedAt, queueWaitMs: item.startedAt - item.queuedAt });
-      if (item.action.type === "fishbone_mine" && outcome.result?.stopReason === "resume_required") {
+      const batch = nextBatch(item, outcome.result);
+      item.outcome = outcome;this.completedActions += batch?.action ? 0 : 1;item.resolve?.(outcome);this.nativeState=outcome.state;this.events.emit("native-state", outcome.state);
+      this.events.emit("action-end", { action: item.action, actionIndex: item.actionIndex || 0, taskLast: item.taskLast && !batch, source: item.source, planId: item.planId, taskId: item.task?.id || null, task: item.task, result: outcome.result, continuation: batch?.action, durationMs: Date.now() - item.startedAt, queueWaitMs: item.startedAt - item.queuedAt });
+      if (batch?.action) {
+        item.batchContinues = true;
+        item.task.actions[item.actionIndex] = batch.action;
+        this.queue.unshift({ ...item, ...batch, batchContinues: false, retryCount: 0, outcome: null, queuedAt: Date.now(), prefetchedFor: null });
+        this.events.emit("action-batch-continued", { action: batch.action, taskId: item.task.id, planId: item.planId, result: outcome.result });
+      } else if (batch?.warning) {
+        item.warning = batch.warning;
+        this.queue = this.queue.filter(next => next.planId !== item.planId);
+        this.events.emit("action-warning", { action: item.action, source: item.source, planId: item.planId, taskId: item.task.id, task: item.task, warning: item.warning });
+        this.events.emit("task-warning", { taskId: item.task.id, planId: item.planId, warning: item.warning, final: true });
+      } else if (item.action.type === "fishbone_mine" && outcome.result?.stopReason === "resume_required") {
         item.incomplete = true;
         this.queue = [];
         this.queuedPlan = null;
@@ -99,10 +142,10 @@ export class NativeExecutor {
       if (item.task) this.events.emit("task-error", { taskId: item.task.id, planId: item.planId, error: errorData(error), final: true });
     }).finally(() => {
       if (item.error || item.warning || item.incomplete) this.discardPrefetched(item.error?.code || item.warning?.code || "incomplete");
-      this.events.emit("action-settled", { runId: item.runId, action: item.action, source: item.source, priority: item.priority, durationMs: Date.now() - item.startedAt, error: item.error, warning: item.warning, incomplete: item.incomplete, taskLast: item.taskLast });
+      this.events.emit("action-settled", { runId: item.runId, action: item.action, source: item.source, priority: item.priority, durationMs: Date.now() - item.startedAt, error: item.error, warning: item.warning, incomplete: item.incomplete, batchContinues: item.batchContinues, taskLast: item.taskLast && !item.batchContinues });
       this.tickStats();this.running = null;this.handle = null;this.workProgress = null;
       if (item.priority >= 100) this.paused = true;
-      if (item.taskLast || item.error || item.warning) this.activeTask = null;
+      if ((item.taskLast && !item.batchContinues) || item.error || item.warning) this.activeTask = null;
       this.pump();
     });
   }
