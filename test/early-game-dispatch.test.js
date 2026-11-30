@@ -25,10 +25,41 @@ test("the local opening progresses from empty inventory to an iron pickaxe", () 
   ];
   for (const [inventory, expected] of stages) {
     const action = selectEarlyGameWork(snapshot(inventory)).actions[0];
-    const actual = action.type === "workshop" && action.params.items ? action.params.items[0].item : action.params.item || action.type;
+    const actual = action.type === "workshop" && action.params.items ? action.params.items.at(-1).item : action.params.item || action.type;
     assert.equal(actual, expected);
   }
   assert.equal(selectEarlyGameWork(snapshot({ iron_pickaxe: 1 })), null);
+});
+
+test("opening craft dispatches recipe products in DAG dependency order", () => {
+  const task = selectEarlyGameWork(snapshot({ oak_log: 3 }));
+  assert.equal(task.actions.length, 1);
+  assert.deepEqual(task.actions[0], {
+    type: "workshop",
+    params: { mode: "craft", items: [
+      { item: "oak_planks", count: 4 },
+      { item: "crafting_table", count: 1 },
+      { item: "oak_planks", count: 4 },
+      { item: "oak_planks", count: 4 },
+      { item: "stick", count: 4 },
+      { item: "wooden_pickaxe", count: 1 }
+    ] }
+  });
+});
+
+test("a nearby crafting table is treated as an available DAG station", () => {
+  const observed = snapshot({ oak_log: 2 });
+  observed.facilities = { blocks: [{ name: "crafting_table", dist: 3, pos: [2, 80, 0] }] };
+  const task = selectEarlyGameWork(observed);
+  assert.equal(task.actions[0].type, "workshop");
+  assert.equal(task.actions[0].params.items.at(-1).item, "wooden_pickaxe");
+  assert.equal(task.actions[0].params.items.some(item => item.item === "crafting_table"), false);
+});
+
+test("raw log collection remains active only for the DAG's measured deficit", () => {
+  const task = selectEarlyGameWork(snapshot({ oak_log: 2 }));
+  assert.equal(task.actions[0].type, "chop_tree");
+  assert.equal(task.actions[0].params.targetCount, 3);
 });
 
 test("night above Y=40 uses actual overhead cover before requesting descent", () => {
@@ -60,7 +91,8 @@ test("a completed wood DAG stops gathering, and a failed craft does not grow the
   const inventory = snapshot({ oak_log: 52 });
   const action = selectEarlyGameWork(inventory).actions[0];
   assert.equal(action.type, "workshop");
-  assert.deepEqual(action.params.items, [{ item: "wooden_pickaxe", count: 1 }]);
+  assert.equal(action.params.items.at(-1).item, "wooden_pickaxe");
+  assert.equal(action.params.items.some(item => item.item === "oak_planks"), true);
 
   const failed = new Set([JSON.stringify(action)]);
   assert.equal(selectEarlyGameWork(inventory, undefined, failed), null);
