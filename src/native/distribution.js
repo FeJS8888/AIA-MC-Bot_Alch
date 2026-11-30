@@ -3,6 +3,7 @@ import { buildDistributionContext, canContinueWithoutHealing, compactDistributio
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { selectEarlyGameWork } from "./early-game.js";
+import { distributionSafetyHold, selectDistributionPreset } from "./distribution-presets.js";
 
 function warningEnvironmentKey(snapshot = {}) {
   const status = snapshot.status || {};
@@ -61,12 +62,12 @@ export class NativeDistribution {
     let activeLocalAction = null;
     const emergency = data => ["tac", "death-recovery"].includes(data.source);
     const rememberLocalFailure = data => {
-      if (!data.taskId?.startsWith("early-game-")) return;
+      if (!data.taskId?.startsWith("early-game-") && !data.taskId?.startsWith("preset-")) return;
       const key = activeLocalAction?.id === data.taskId ? activeLocalAction.key : JSON.stringify(data.action);
       this.localFailures.set(key, Date.now() + 45000);
     };
     this.events.on("action-start", ({ task, action }) => {
-      if (task?.id?.startsWith("early-game-") && activeLocalAction?.id !== task.id) {
+      if (task?.id?.startsWith("early-game-") || task?.id?.startsWith("preset-")) {
         activeLocalAction = { id: task.id, key: JSON.stringify(action) };
       }
     });
@@ -160,8 +161,35 @@ export class NativeDistribution {
     return plan;
   }
   async replan(snapshot, { strategicPlan, execution, nativeState, queuedTasks = [], nextTask = false, repair = false } = {}) {
-    if (this.running) return this.running;
     const status = snapshot?.status || {};
+    if (distributionSafetyHold(status)) {
+      return { tasks: [], rationale: "角色当前由生存或重生流程接管，等待可执行状态", noThink: true };
+    }
+    if (this.running) return this.running;
+    if (!nextTask && !this.resumeExact && this.lastFailure) {
+      const now = Date.now();
+      for (const [key, until] of this.localFailures) if (until <= now) this.localFailures.delete(key);
+      const preset = selectDistributionPreset(snapshot || {}, {
+        failure: this.lastFailure, continuation: this.continuingTask, nativeState, now,
+        blocked: action => this.localFailures.has(JSON.stringify(action))
+      });
+      if (preset?.hold) return { tasks: [], rationale: preset.hold, preset: preset.id, noThink: true };
+      if (preset?.id === "cave-resume" && this.warningFailureCount >= 2 && this.warningRetryAt > now) {
+        return { tasks: [], rationale: "矿洞反复报告同一威胁，等待下一次确认", preset: preset.id, noThink: true };
+      }
+      if (preset) {
+        const raw = { rationale: preset.title, tasks: [{ ...preset.task, title: preset.title, id: `preset-${preset.id}`, failureRecovery: true }] };
+        const plan = normalizeNativePlan(raw);
+        plan.localPolicy = true;
+        plan.preset = preset.id;
+        this.currentPlan = plan;
+        this.running = this.persist().then(() => {
+          this.events.emit("distribution-output", { raw, plan, context: { layer: "distribution", localPolicy: true, preset: preset.id } });
+          return plan;
+        }).finally(() => { this.running = null; });
+        return this.running;
+      }
+    }
     const y = Number(status.pos?.[1]);
     const currentType = execution?.currentAction?.type || execution?.activeTask?.actions?.[0]?.type || this.continuingTask?.actions?.[0]?.type;
     const undergroundWork = new Set(["fishbone_mine", "explore_cave", "mine_vein", "staircase_down"]);
@@ -256,12 +284,10 @@ export class NativeDistribution {
     this.running = (async () => {
       const resumeAfterProtection = healingDeferred && this.lastFailure?.error?.code === "survival_priority"
         && this.continuingTask?.actions?.[0]?.type !== "navigation_recover";
-      const resumeAfterCaveThreat = this.lastFailure?.error?.code === "cave_threat_blocked"
-        && Number(status.nearest_hostile?.dist ?? Infinity) > 12;
       if (snapshot?.status?.alive !== false && this.continuingTask && !nextTask
-          && ((this.resumeExact && !this.lastFailure) || resumeAfterProtection || resumeAfterCaveThreat)) {
+          && ((this.resumeExact && !this.lastFailure) || resumeAfterProtection)) {
         const task = this.continuingTask;
-        if (resumeAfterProtection || resumeAfterCaveThreat) this.lastFailure = null;
+        if (resumeAfterProtection) this.lastFailure = null;
         const plan = { planId: `resume-${task.id}-${randomUUID()}`, rationale: "继续上次中断的原任务，并从已记录进度接续", priorities: ["保持原任务"], tasks: [{ ...task, actions: task.actions }], createdAt: Date.now() };
         this.currentPlan=plan;this.resumeExact=false;this.events.emit("distribution-output",{raw:plan,plan,context:{layer:"distribution",taskContinuity:{mode:"continue_incomplete",activeTask:task},continuationProgress:this.continuationProgress},resumed:true});await this.persist();return plan;
       }
