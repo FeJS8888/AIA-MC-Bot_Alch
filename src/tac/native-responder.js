@@ -2,7 +2,7 @@
 export class NativeTacResponder {
   constructor({executor,events,canRun=()=>true,isAlive=()=>true,onBusy=()=>{},onDecision=()=>{}}) {
     Object.assign(this,{executor,events,canRun,isAlive,onBusy,onDecision});
-    this.busy=false;this.current=null;this.pending=null;this.preempting=null;this.running=null;this.awaitingSafe=false;this.completedKey=null;
+    this.busy=false;this.current=null;this.pending=null;this.preempting=null;this.running=null;this.awaitingSafe=false;this.completedKey=null;this.unresolved=null;
   }
   priority(decision) {return Number(decision?.priority)||(decision?.kind==="combat"?30:80);}
   decisionKey(decision) {
@@ -16,11 +16,19 @@ export class NativeTacResponder {
       // Only an explicit native safe assessment can release a failed rescue.
       // Missing/unready observations are not evidence that protection worked.
       if(!this.busy&&this.awaitingSafe&&decision.safe===true&&this.isAlive()){
+        if(this.unresolved){
+          const {decision:retry}=this.unresolved;
+          this.unresolved=null;
+          return this.submit(retry);
+        }
         this.awaitingSafe=false;this.onBusy(false);this.executor.resume();
         this.events.emit("tac-protection-cleared",{});this.events.emit("tac-idle",{});
       }
       return;
     }
+    if(this.awaitingSafe&&this.unresolved&&Date.now()<this.unresolved.retryAt
+      &&decision.kind===this.unresolved.decision.kind
+      &&decision.params?.entity_id===this.unresolved.decision.params?.entity_id)return;
     if(!this.busy&&decision.kind!=="combat"&&this.completedKey===this.decisionKey(decision))return;
     if(this.busy) {
       const barrier=Math.max(this.priority(this.current),this.pending?this.priority(this.pending):0);
@@ -32,7 +40,7 @@ export class NativeTacResponder {
       }
       return this.running;
     }
-    this.busy=true;this.current=decision;this.awaitingSafe=false;this.onBusy(true);
+    this.busy=true;this.current=decision;this.awaitingSafe=false;this.unresolved=null;this.onBusy(true);
     this.running=(async()=>{
       // Preserve the original native objective and all its dependent work once.
       await this.executor.interrupt({resume:true});
@@ -45,12 +53,14 @@ export class NativeTacResponder {
         const completion=await this.executor.priority({type,params:active.params||{kind:active.kind}},"tac");
         if(this.preempting){await this.preempting;this.preempting=null;}
         const failure=completion?.error||completion?.warning||completion?.outcome?.result?.warning;
-        if(failure&&!(completion?.error?.code==="cancelled"&&this.pending)){
+        const unresolved=completion?.outcome?.result?.stopReason==="protection_unresolved";
+        if((failure||unresolved)&&!(completion?.error?.code==="cancelled"&&this.pending)){
           this.completedKey=null;
+          this.unresolved=unresolved?{decision:active,retryAt:Date.now()+5000}:null;
           this.awaitingSafe=true;
-          this.events.emit("tac-protection-blocked",{kind:active.kind,error:completion?.error,warning:completion?.warning});
+          this.events.emit("tac-protection-blocked",{kind:active.kind,error:completion?.error,warning:completion?.warning,stopReason:unresolved?"protection_unresolved":undefined});
         }else {
-          const healingDeferred=completion?.outcome?.result?.stopReason==="regeneration_unavailable";
+          this.unresolved=null;
           this.completedKey=active.kind==="combat"?null:this.decisionKey(active);
           this.awaitingSafe=false;
         }

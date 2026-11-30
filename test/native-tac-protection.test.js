@@ -152,6 +152,20 @@ test('hidden nearby enemies keep protection active rather than reopening a shelt
 test('no route and no blocks keeps protection active until the threat leaves, without resuming work or error',async()=>{
   const w=escapeWorld({blocked:true,clearAfter:2});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'},{onProgress:p=>w.progress.push(p)}).promise;assert.equal(out.result.protected,true);assert.equal(w.controls.length,0);assert.ok(w.progress.some(p=>p.phase==='protection_hold'));assert.ok(w.postures.some(p=>p.shield));});
 });
+
+test('unresolved close threats reach a bounded shielded pause instead of keeping a native rescue loop forever',async()=>{
+  const w=escapeWorld({blocked:true,clearAfter:Infinity});
+  const started=Date.now();
+  await scenario(w.api,async bridge=>{
+    const out=await bridge.run('survive',{kind:'surrounded'}).promise;
+    assert.equal(out.result.protected,false);
+    assert.equal(out.result.stopReason,'protection_unresolved');
+    assert.equal(out.state.combat.protection.active,true);
+    assert.ok(w.postures.some(p=>p.shield));
+    assert.equal(w.controls.length,0);
+  });
+  assert.ok(Date.now()-started<19000);
+});
 test('low health can retreat into a single adjacent cell when longer cave exits are blocked', async () => {
   const w = escapeWorld({blocked: true, shortExit: true, health: 5, clearAfter: 1, healthAfterRetreat: 12});
   await scenario(w.api, async bridge => {

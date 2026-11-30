@@ -43,6 +43,21 @@ test('after a failed protection, the next same-priority native danger can retry 
   const next=f.responder.submit(danger);await tick();assert.equal(f.calls.filter(c=>c[0]==='survive').length,2);assert.equal(f.calls.some(c=>c[0]==='resume'),false);
   f.finish();await next;assert.equal(f.calls.filter(c=>c[0]==='resume').length,1);
 });
+
+test('an unresolved protection pauses repeated identical danger but releases after an explicit safe snapshot',async()=>{
+  const f=fixture(),danger={urgent:true,kind:'creeper',priority:78,params:{kind:'creeper',entity_id:8}};
+  const first=f.responder.submit(danger);await tick();
+  f.finish({outcome:{result:{stopReason:'protection_unresolved',protected:false}}});await first;
+  assert.equal(f.responder.awaitingSafe,true);
+  f.responder.submit(danger);await tick();
+  assert.equal(f.calls.filter(call=>call[0]==='survive').length,1);
+  assert.equal(f.calls.some(call=>call[0]==='resume'),false);
+  const retry=f.responder.submit({urgent:false,safe:true});await tick();
+  assert.equal(f.calls.filter(call=>call[0]==='survive').length,2);
+  assert.equal(f.calls.some(call=>call[0]==='resume'),false);
+  f.finish();await retry;
+  assert.equal(f.calls.at(-1)[0],'resume');
+});
 test('successful low-health rescue is latched and entity ids never turn protection into an attack',async()=>{
   const f=fixture(),danger={urgent:true,kind:'low_health',priority:80,params:{kind:'low_health',entity_id:42}};
   const first=f.responder.submit(danger);await tick();assert.deepEqual(f.calls[1],['survive','low_health']);f.finish();await first;

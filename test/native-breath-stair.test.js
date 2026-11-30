@@ -416,6 +416,39 @@ test('cave exploration fights separated zombies one at a time and resumes the sa
   });
 });
 
+test('cave exploration pauses at an unkillable hostile instead of retrying combat or walking into it', async () => {
+  const world=miningWorld(([x,y,z])=>x===0&&z>=0&&z<=5&&y>=64?'air':'stone');
+  const attacks=[];
+  let held='diamond_pickaxe';
+  const request=world.api.request;
+  world.api.request=async(url,options)=>{
+    const {body={}}=options||{};
+    if(url==='/get_entities')return {ok:true,result:{entities:[{id:41,name:'zombie',type:'hostile',pos:[.5,64,2.5],dist:2,visible:true,line_of_sight:true}]}};
+    if(url==='/posture'||url==='/look')return {ok:true,result:{}};
+    if(url==='/equip'){held=body.item;return {ok:true,result:{}};}
+    if(url==='/control'){
+      if(body.hit){attacks.push(body);if(attacks.length>2)throw new Error('the same failed combat was retried');return {ok:true,result:{hits:[{entity:null}]}};}
+      return {ok:true,result:{}};
+    }
+    const reply=await request(url,options);
+    if(url==='/status'){
+      reply.result.on_ground=true;
+      reply.result.nearest_hostile={name:'zombie',dist:2,pos:[.5,64,2.5],id:41};
+      reply.result.held={name:held,slot:38};
+    }
+    if(url==='/inventory')reply.result.items.push({name:'iron_sword',slot:37,count:1});
+    return reply;
+  };
+  await scenario(world.api,async bridge=>{
+    const out=await bridge.run('explore_cave',{caveId:'persistent-hostile'}).promise;
+    assert.equal(out.result.stopReason,'cave_threat_blocked');
+    assert.equal(out.result.warning,true);
+    assert.equal(attacks.length,2);
+    assert.equal(world.moves.length,0);
+    assert.equal(out.state.caveSurveys['persistent-hostile'].nodes['[0,64,0]'].threatBlocked.combatStopReason,'aim_missed');
+  });
+});
+
 test('excavation near liquid keeps its separating block rather than rejecting a larger buffer',async()=>{
   const world=miningWorld(([x,y,z])=>x===0&&z===0&&y>=64?'air':x===1&&y===65&&z===2?'lava':'stone');
   await scenario(world.api,async b=>{await b.run('staircase_up',{direction:'x',steps:1}).promise;assert.deepEqual(world.pos,[1.5,65,.5]);assert.ok(!world.digs.some(q=>q.join(',')==='1,65,1'));});

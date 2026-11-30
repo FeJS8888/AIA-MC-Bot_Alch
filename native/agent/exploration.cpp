@@ -140,7 +140,16 @@ J Engine::explore(const J& p){
             reason="cave_threat_blocked";break;
           }
           progress("cave_enemy_engagement",{{"id",target.value("id",-1)},{"name",name(target)},{"distance",nearest},{"remainingNearby",visible.size()}});
-          combat({{"entity_id",targetId}});
+          const auto combatResult=combat({{"entity_id",targetId}});
+          const auto combatStop=combatResult.value("stopReason",std::string("unknown"));
+          if(combatStop!="target_left_view"&&combatStop!="no_direct_threat"&&combatStop!="protection_safe"){
+            auto& blockedNode=nodes[jp(feet).dump()];
+            if(!blockedNode.is_object())blockedNode={{"pos",jp(feet)},{"state","frontier"}};
+            blockedNode["threatBlocked"]={{"id",targetId},{"name",name(target)},{"pos",target["pos"]},{"combatStopReason",combatStop},{"at",wallms()}};
+            reason="cave_threat_blocked";save();
+            progress("cave_threat_blocked",{{"surveyId",id},{"threat",blockedNode["threatBlocked"]},{"pos",status()["pos"]}});
+            break;
+          }
           continue;
         }
         progress("cave_cautious_advance",{{"nearestHostile",target.is_null()?name(nearby):name(target)},{"distance",target.is_null()?nearby.value("dist",999.0):nearest},{"visible",!target.is_null()},{"maxStep",1}});

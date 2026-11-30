@@ -121,6 +121,12 @@ J Engine::survive(const J& p){
         return {{"protected",!deferHealing},{"stopReason",reason},{"kind",kind},{"moves",moves},{"health",health}};
       }
       lastHealingAt=0;
+      if(clockms()-protectionStarted>=15000){
+        if(shield)api("posture",{{"shield",true}});
+        protection["lastPos"]=s["pos"];save();
+        progress("protection_unresolved",{{"kind",kind},{"pos",s["pos"]},{"threats",threats.size()},{"moves",moves},{"shield",shield},{"message","连续防守未解除危险，保留防护和任务暂停"}});
+        return {{"protected",false},{"stopReason","protection_unresolved"},{"kind",kind},{"moves",moves},{"pos",s["pos"]},{"threats",threats.size()}};
+      }
       if(shield){
         J creeper;
         double closestCreeper=4.5;
