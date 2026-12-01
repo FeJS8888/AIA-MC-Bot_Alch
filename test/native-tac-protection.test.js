@@ -97,14 +97,14 @@ function escapeWorld({blocked=false,shortExit=false,liquid=false,clearAfter=Infi
 test('combat hands a crowd to native protection and sprints out without another model or attack',async()=>{
   const w=escapeWorld();await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:1},{onProgress:p=>w.progress.push(p)}).promise;assert.equal(out.result.protected,true);assert.ok(w.controls.length);assert.ok(w.controls.every(c=>c.sprint&&c.stop_on[0]==='death'));assert.ok(w.postures.some(p=>p.shield));assert.equal(out.state.combat.protection.active,false);assert.ok(w.progress.some(p=>p.phase==='combat_protection_handoff'));});
 });
-test('low-health protection keeps control with Tac until health recovers when hostiles are gone',async()=>{
+test('low-health protection eats available food and releases work once hostiles are gone',async()=>{
   const w=escapeWorld({health:4.3,food:17,clearAfter:0,extraItems:[{name:'rotten_flesh',count:1}]});
   await scenario(w.api,async b=>{
     const out=await b.run('survive',{kind:'low_health'},{onProgress:p=>w.progress.push(p)}).promise;
     assert.deepEqual(w.foodsUsed,['rotten_flesh']);
     assert.equal(out.result.stopReason,'protection_safe');
-    assert.equal(out.result.health,14);
-    assert.ok(w.progress.some(p=>p.phase==='protection_hold'));
+    assert.equal(out.result.health,4.3);
+    assert.ok(!w.progress.some(p=>p.phase==='protection_hold'));
   });
 });
 test('unavailable healing releases ordinary work and a newly nearby threat reactivates Tac',async()=>{
@@ -124,7 +124,7 @@ test('unavailable healing releases ordinary work and a newly nearby threat react
   const frames=await decisions([calm,threatened,hurt]);
   assert.equal(frames[0].safe,true);
   assert.equal(frames[1].kind,'low_health');
-  assert.equal(frames[2].kind,'low_health');
+  assert.equal(frames[2].safe,true);
 });
 test('low-health protection stops waiting when food is unavailable and nearby mobs remain',async()=>{
   const w=escapeWorld({blocked:true,health:6.5,food:17});

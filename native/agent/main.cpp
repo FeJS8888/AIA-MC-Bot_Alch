@@ -3,7 +3,7 @@
 #include <deque>
 static bool recoverableWarning(const std::string& code){
   static const std::set<std::string> codes={"path_not_found","navigation_failed","unreachable","no_path","stalled","open_space_ahead","resource_unavailable","missing_ingredients","missing_item","missing_tool","missing_facility","missing_fuel","workarea_not_underground","unsafe_workarea","workarea_site_unavailable","workarea_site_unreachable","workarea_materials_missing","workarea_missing_tool","workarea_incomplete","base_materials_missing","base_incomplete","temporary_workbench_unavailable","unsafe_navigation","wrong_facility","furnace_in_use","no_progress"};
-  return codes.count(code)>0||code=="enchanting_site_unavailable"||code=="option_unavailable"||code=="enchanting_unconfirmed";
+  return codes.count(code)>0||code=="tree_surface_required"||code=="enchanting_site_unavailable"||code=="option_unavailable"||code=="enchanting_unconfirmed";
 }
 int main(int argc,char**argv){
   using namespace mc;std::string line;

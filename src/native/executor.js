@@ -98,7 +98,9 @@ export class NativeExecutor {
     }
     this.events.emit("action-start", { ...item, startedAt: item.startedAt, queueWaitMs: item.startedAt - item.queuedAt });
     item.initialSteps = item.initialSteps ?? item.action.params?.steps;
-    const handle = this.bridge.run(item.action.type, item.action.params, { onProgress: progress => {
+    const params = item.batchId && item.action.type === "chop_tree"
+      ? { finishTree: false, ...item.action.params } : item.action.params;
+    const handle = this.bridge.run(item.action.type, params, { onProgress: progress => {
       this.workProgress = progress;if (progress.resumeParams) item.action.params = { ...item.action.params, ...progress.resumeParams };
       if (["staircase_down", "staircase_up"].includes(item.action.type) && progress.phase === item.action.type && Number.isFinite(item.initialSteps) && Number.isFinite(progress.completed)) item.action.params.steps = Math.max(1, item.initialSteps - progress.completed);
       this.events.emit("action-progress", { runId: item.runId, action: item.action, source: item.source, planId: item.planId, taskId: item.task?.id || null, task: item.task, progress });
@@ -151,7 +153,7 @@ export class NativeExecutor {
         this.events.emit("action-retry-scheduled", { action: item.action, taskId: item.task?.id || null, planId: item.planId, attempt: retry.retryCount, reason: errorData(error) });
         return;
       }
-      this.events.emit("action-error", { action: item.action, source: item.source, planId: item.planId, taskId: item.task?.id || null, task: item.task, error, durationMs: Date.now() - item.startedAt });
+      this.events.emit("action-error", { action: item.action, actionIndex: item.actionIndex, source: item.source, planId: item.planId, taskId: item.task?.id || null, task: item.task, error, durationMs: Date.now() - item.startedAt });
       // Later tasks may depend on this output. Discard the dependent chain;
       // never issue the same failed API repeatedly as a generic retry policy.
       this.queue = this.queue.filter(next => next.planId !== item.planId);

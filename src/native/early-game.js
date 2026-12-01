@@ -205,8 +205,8 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   if (rawIron >= needed && fuel < needed) return choose("补首批熔铁燃料", mine(["coal_ore", "deepslate_coal_ore"], 1, 3),
     ...(status.is_day !== false || covered ? [topUpWood(logs + 2)] : []));
   return choose("采集首批铁矿", mine(["iron_ore", "deepslate_iron_ore"], needed, 2),
-    ...stairs("staircase_down", y > 20 ? 6 : 3).map(action => ({
-      ...action, params: { ...action.params, ironTarget: needed }
+    ...(y > 20 ? stairs("staircase_down", 6) : []).map(action => ({
+      ...action, params: { ...action.params, targetY: 20, ironTarget: 3 - stockIron }
     })),
     mine(["iron_ore", "deepslate_iron_ore"], needed, 6));
 }

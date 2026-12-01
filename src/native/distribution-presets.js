@@ -55,6 +55,8 @@ function craftStock(items, facilities, current) {
 }
 
 function remainingTask(failure, continuation) {
+  if (failure.action?.type === "fishbone_mine" && continuation?.actions?.[0]?.type === "fishbone_mine"
+      && continuation.id === (failure.taskId || failure.task?.id)) return continuation;
   const task = failure.task || continuation;
   const actions = task?.actions;
   const failedAction = failure.action;
@@ -86,6 +88,9 @@ export function selectDistributionPreset(snapshot, { failure, continuation, nati
 
   const carried = [...inventory.items, inventory.held, inventory.offhand].filter(Boolean);
   const hasPick = carried.some(item => PICKAXES.test(itemName(item)) && item.count !== 0);
+  if (action.type === "fishbone_mine" && hasPick && ["fishbone_danger", "survival_priority"].includes(error?.code)) {
+    return { id: "cave-resume", title: "威胁解除后返回原鱼骨矿道", task: resume };
+  }
   if (MINING.has(action.type) && ["fishbone_no_tool", "missing_tool"].includes(error?.code) && !hasPick) {
     const stock = craftStock(inventory.items, snapshot.facilities, status.pos);
     const item = ["iron_pickaxe", "stone_pickaxe", "wooden_pickaxe"]

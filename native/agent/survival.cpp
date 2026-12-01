@@ -71,9 +71,6 @@ J Engine::survive(const J& p){
       }
       return true;
     };
-    double lastRecoveryHealth=-1;
-    int lastRecoveryFood=-1;
-    long long lastHealingAt=0;
     const long long protectionStarted=clockms();
     while(true){
       s=status(false);if(s.value("in_water",false)||s.value("submerged",false)){reachShore();continue;}if(s.value("in_lava",false))return survive({{"kind","lava"},{"combatAttempted",true}});
@@ -94,17 +91,7 @@ J Engine::survive(const J& p){
           if(s.value("food",20)<18)maintain({{"emergencyFood",true}});
           s=status(false);
           const double health=s.value("health",20.0);
-          const int food=s.value("food",20);
-          if(health>lastRecoveryHealth||lastHealingAt==0)lastHealingAt=clockms();
-          deferHealing=health<recoveryHealth(s)&&(food<18||clockms()-lastHealingAt>=12000);
-          if(health<recoveryHealth(s)&&!deferHealing){
-            if(health!=lastRecoveryHealth||food!=lastRecoveryFood){
-              progress("protection_hold",{{"kind",kind},{"pos",s["pos"]},{"health",health},{"food",food},{"message","低血保护中，等待生命恢复"}});
-              lastRecoveryHealth=health;lastRecoveryFood=food;
-            }
-            std::this_thread::sleep_for(std::chrono::seconds(2));
-            continue;
-          }
+          deferHealing=health<recoveryHealth(s)&&s.value("food",20)<18;
         }
         // Reopen only blocks placed by this protection task, after enemies left.
         P at=point(s["pos"]);auto doorway=std::find_if(shelter.begin(),shelter.end(),[&](P q){return q[1]==at[1]&&std::abs(q[0]-at[0])+std::abs(q[2]-at[2])==1;});
@@ -120,7 +107,6 @@ J Engine::survive(const J& p){
         progress(reason,{{"kind",kind},{"moves",moves},{"pos",s["pos"]},{"health",health},{"food",s.value("food",20)}});
         return {{"protected",!deferHealing},{"stopReason",reason},{"kind",kind},{"moves",moves},{"health",health}};
       }
-      lastHealingAt=0;
       if(clockms()-protectionStarted>=15000){
         if(shield)api("posture",{{"shield",true}});
         protection["lastPos"]=s["pos"];save();
@@ -151,7 +137,9 @@ J Engine::survive(const J& p){
       }
       if(shield)api("posture",{{"shield",true}});
       const double ex=closest["pos"][0].get<double>()-s["pos"][0].get<double>(),ez=closest["pos"][2].get<double>()-s["pos"][2].get<double>();api("look",{{"yaw",std::atan2(-ex,-ez)},{"pitch",0}});
-      P feet=point(s["pos"]);std::string geometry=jp(feet).dump()+threats.dump();if(geometry!=lastGeometry){blocked.clear();lastGeometry=geometry;}
+      P feet=point(s["pos"]);std::string geometry=jp(feet).dump();
+      for(const auto& enemy:threats)geometry+=jp(point(enemy["pos"])).dump();
+      if(geometry!=lastGeometry){blocked.clear();lastGeometry=geometry;}
       if(feet!=point(protection.value("lastShelterAttempt",jp(feet))))rejectedShelter.clear();
       protection["lastShelterAttempt"]=jp(feet);
       const bool sealed=sealedAt(feet);

@@ -23,11 +23,11 @@ export const SCRIPT_CATALOG = {
   gather_resources: { surveyId: "地表资源区", maxNodes: 160, targets: [{ item: "sugar_cane", count: 138 }, { item: "leather", count: 46 }], note: "targets填产物名；leather由C++搜索牛/马等动物，甘蔗先采近处并保根" },
   build_enchanting_area: { bookshelves: 15, optional: true, maxRuntimeMs: 180000 },
   enchant_equipment: { minLevel: 30, optional: true, maxRuntimeMs: 180000 },
-  chop_tree: { targetCount: 32, radius: 24, exploreSteps: 6 },
+  chop_tree: { targetCount: 32, radius: 24, exploreSteps: 6, finishTree: false, note: "在主世界地表启动。targetCount 是背包总数，到量收柱结束；明确需要整树时才设 finishTree:true" },
   mine_vein: { types: ["iron_ore", "deepslate_iron_ore"], targetCount: 16, note: "targetCount按掉落物背包总数计算；不要只为向上挖掘采集垫脚石" },
   collect_drops: { types: ["raw_iron"], radius: 6 },
   fishbone_mine: { laneId: "1", stopWhen: ["lane_complete", "danger", "no_tool", "inventory_full"] },
-  staircase_up: { direction: "x", steps: 8 }, staircase_down: { direction: "x", steps: 8 },
+  staircase_up: { direction: "x", steps: 8, note: "指定最终高度时填 targetY，到达即停" }, staircase_down: { direction: "x", steps: 8, note: "指定最终高度时填 targetY，到达即停" },
   move_to: { target: [0, 64, 0], construct: false }, route_navigate: { to: "家", construct: false },
   navigation_recover: { target: [0, 64, 0] }, bridge_to: { target: [0, 64, 0], material: "cobblestone" },
   pillar: { height: 3, material: "cobblestone" }, place: { item: "furnace", pos: [0, 64, 0] }, build_workarea: { direction: "z", name: "家" },
@@ -74,8 +74,18 @@ export class NativeDistribution {
     this.events.on("action-error", rememberLocalFailure);
     this.events.on("action-warning", rememberLocalFailure);
     this.events.on("action-start", data => { if (!emergency(data) && data.task) { const index=data.actionIndex||0;this.continuingTask={...data.task,actions:(data.task.actions||[]).slice(index)};this.resumeExact=true;if(this.lastFailure&&this.lastFailure.taskId!==data.task.id)this.lastFailure=null;if(data.action?.type==="fishbone_mine")this.continuationProgress ||= {};this.persist(); } });
-    this.events.on("action-progress", data => { if (data.action?.type === "fishbone_mine" && data.progress && ["fishbone_main", "fishbone_branch"].includes(data.progress.phase)) { this.continuationProgress = { ...this.continuationProgress, ...data.progress, direction: data.action.params?.direction || "z", updatedAt: Date.now() };this.persist(); } });
-    this.events.on("action-error", data => { if (emergency(data)) return;this.lastFailure = { action: data.action, task: data.task || null, taskId: data.taskId || null, error: { code: data.error.code, message: data.error.message, details: data.error.details }, at: Date.now() };if(data.task)this.continuingTask={...data.task,actions:[data.action]};this.resumeExact=false;this.persist(); });
+    this.events.on("action-progress", data => {
+      if (data.action?.type !== "fishbone_mine" || !["fishbone_layout", "fishbone_main", "fishbone_branch"].includes(data.progress?.phase)) return;
+      this.continuationProgress = { ...this.continuationProgress, ...data.progress, updatedAt: Date.now() };
+      this.persist();
+    });
+    this.events.on("action-error", data => {
+      if (emergency(data)) return;
+      this.lastFailure = { action: data.action, task: data.task || null, taskId: data.taskId || null, error: { code: data.error.code, message: data.error.message, details: data.error.details }, at: Date.now() };
+      if (data.task) this.continuingTask = { ...data.task, actions: [data.action, ...(data.task.actions || []).slice((data.actionIndex || 0) + 1)] };
+      this.resumeExact = false;
+      this.persist();
+    });
     this.events.on("action-warning", data => {
       if (emergency(data)) return;
       if (["work_incomplete", "workarea_incomplete", "base_incomplete"].includes(data.warning?.code) && data.task) {
@@ -126,7 +136,13 @@ export class NativeDistribution {
         this.continuationProgress = { ...(this.continuationProgress || {}), oresCollected: result.oresCollected, laneId: result.laneId || data.action.params?.laneId || "1", route: result.route || null, updatedAt: Date.now() };
         this.resumeExact = true;
       } else if (data.action?.type === "fishbone_mine" && ["danger", "no_tool", "inventory_full"].includes(result.stopReason)) {
-        this.continuingTask = null;this.continuationProgress = null;this.resumeExact = false;
+        const tail = data.task?.actions.slice((data.actionIndex || 0) + 1) || [];
+        const params = { ...data.action.params };
+        if (result.laneId) params.laneId = result.laneId;
+        if (result.route?.direction) params.direction = result.route.direction;
+        if (data.task) this.continuingTask = { ...data.task, actions: [{ type: "fishbone_mine", params }, ...tail] };
+        this.continuationProgress = { ...this.continuationProgress, ...result, updatedAt: Date.now() };
+        this.resumeExact = false;
       } else if (data.action?.type === "fishbone_mine" && result.targetReached === true) {
         this.continuationProgress = null;
         const nextActions=(data.task?.actions||[]).slice((data.actionIndex||0)+1);
@@ -332,6 +348,24 @@ export class NativeDistribution {
         if (!this.isChatEnabled()) for (const task of raw.tasks || []) task.actions = (task.actions || []).filter(action => action.type !== "chat");
         if (!this.isChatEnabled()) raw.tasks = (raw.tasks || []).filter(task => task.actions?.length);
         const plan = normalizeNativePlan(raw);
+        const priorMining = this.continuingTask?.actions?.[0];
+        const laneId = priorMining?.params?.laneId || priorMining?.params?.anchor || "1";
+        const checkpoint = this.continuationProgress;
+        const route = checkpoint?.laneId === laneId && checkpoint.mainStep > 0
+          ? checkpoint : nativeState?.fishboneRoutes?.[`fishbone:${laneId}`];
+        if (!nextTask && this.lastFailure?.action?.type === "fishbone_mine" && priorMining?.type === "fishbone_mine"
+            && route?.phase !== "complete" && route?.mainStep > 0 && (route.dimension || "overworld") === (status.dimension || "overworld")) {
+          for (const task of plan.tasks) {
+            task.actions = task.actions.filter(action => !["staircase_up", "staircase_down", "bridge_to", "pillar", "navigation_recover"].includes(action.type));
+            const resume = task.actions.findIndex(action => action.type === "fishbone_mine");
+            if (resume !== -1) task.actions.splice(resume, task.actions.length - resume, {
+              type: "fishbone_mine", params: { ...priorMining.params, laneId, direction: route.direction }
+            }, ...this.continuingTask.actions.slice(1));
+          }
+          plan.tasks = plan.tasks.filter(task => task.actions.length);
+          const resumeTask = plan.tasks.findIndex(task => task.actions.some(action => action.type === "fishbone_mine"));
+          if (resumeTask !== -1) plan.tasks.length = resumeTask + 1;
+        }
         if (this.lastNavigationRecovery && Date.now() - this.lastNavigationRecovery.at < 60000
             && coordinateKey(snapshot?.status?.pos) === this.lastNavigationRecovery.position) {
           let skipped = 0;

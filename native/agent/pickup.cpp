@@ -26,10 +26,21 @@ J Engine::collectDrops(const J& p){
   std::stable_sort(drops.begin(),drops.end(),[&](P a,P b){return std::abs(a[1]-origin[1])<std::abs(b[1]-origin[1])||(std::abs(a[1]-origin[1])==std::abs(b[1]-origin[1])&&distance(a,origin)<distance(b,origin));});
   auto walkToDrop=[&](P drop){
     std::vector<P> candidates{drop};
-    if(!openAccess)for(auto d:dirs)candidates.push_back(add(drop,d));
+    for(auto d:dirs)candidates.push_back(add(drop,d));
+    if(openAccess){
+      for(P q:std::vector<P>(candidates)){
+        candidates.push_back(add(q,{0,-1,0}));
+        candidates.push_back(add(q,{0,1,0}));
+      }
+    }
     for(P q:candidates){
       if(!stand(q))continue;
-      try{P now=point(status()["pos"]);if(distance(now,q)<=9.5)rawMove(q);else navigate(q,false);visited++;return true;}
+      try{
+        P now=point(status()["pos"]);
+        if(now!=q){if(distance(now,q)<=9.5)rawMove(q);else navigate(q,false);}
+        visited++;
+        if(!openAccess||sum(inventory())>before)return true;
+      }
       catch(const Failure&e){if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation","no_progress"}.count(e.code))throw;}
     }
     return false;
@@ -39,11 +50,12 @@ J Engine::collectDrops(const J& p){
     status();
     bool reached=walkToDrop(drop);
     if(openAccess&&sum(inventory())>before)break;
-    if(openAccess&&!reached&&cuts<2){
+    if(openAccess&&cuts<2){
       const P feet=point(status()["pos"]);
       const int dx=drop[0]-feet[0],dz=drop[2]-feet[2];
-      if(drop[1]==feet[1]&&(dx==0||dz==0)&&std::abs(dx)+std::abs(dz)==2){
-        const P front=add(feet,{dx/2,0,dz/2});
+      const int horizontal=std::abs(dx)+std::abs(dz);
+      if(std::abs(drop[1]-feet[1])<=1&&(dx==0||dz==0)&&horizontal>=1&&horizontal<=2){
+        const P front=add(feet,{dx/horizontal,0,dz/horizontal});
         const P head=add(front,{0,1,0});
         observe({front,head,add(front,{0,-1,0}),drop,add(drop,{0,1,0}),add(drop,{0,-1,0})},true);
         auto canClear=[&](P q){
@@ -51,7 +63,7 @@ J Engine::collectDrops(const J& p){
           return passable(b)||(terrain(b)&&!falling(b)&&!ends(name(b),"_ore")&&b.value("diggable",true)&&!protectedAt(q));
         };
         const int needed=int(!passable(block(front)))+int(!passable(block(head)));
-        if(needed>0&&cuts+needed<=2&&stand(drop)&&support(block(add(front,{0,-1,0})))&&canClear(front)&&canClear(head)){
+        if(needed>0&&cuts+needed<=2&&support(block(add(front,{0,-1,0})))&&canClear(front)&&canClear(head)){
           try{
             for(P q:{head,front}){
               auto b=block(q,true);
@@ -61,9 +73,9 @@ J Engine::collectDrops(const J& p){
               tool(false,name(b));dig(q,false,false,false);
               progress("ore_pickup_access_cut",{{"drop",jp(drop)},{"obstruction",jp(q)}});
             }
-            if(stand(front))reached=walkToDrop(drop);
+            if(stand(front)){rawMove(front);reached=walkToDrop(drop);}
           }catch(const Failure& e){
-            static const std::set<std::string> local={"unsafe_excavation","falling_block_risk","protected_workarea","out_of_reach","not_visible","no_line_of_sight","dig_unconfirmed","missing_tool","insufficient_tool_tier"};
+            static const std::set<std::string> local={"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation","unsafe_excavation","falling_block_risk","protected_workarea","out_of_reach","not_visible","no_line_of_sight","dig_unconfirmed","missing_tool","insufficient_tool_tier"};
             if(!local.count(e.code))throw;
           }
         }

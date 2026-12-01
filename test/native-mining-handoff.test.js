@@ -2,6 +2,26 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { NativeExecutor } from "../src/native/executor.js";
 import { EventBus } from "../src/core/events.js";
+import { NativeDistribution } from "../src/native/distribution.js";
+
+test("repair after a failed ore return keeps the committed lane and its remaining actions", async () => {
+  const events = new EventBus();
+  const distribution = new NativeDistribution({
+    eventBus: events, filePath: null, memory: { snapshot: () => ({}) }, memoryArchive: { contextSnapshot: () => ({}) },
+    provider: { createAutomationPlan: async () => ({ tasks: [{ actions: [
+      { type: "staircase_down", params: { direction: "-x" } },
+      { type: "fishbone_mine", params: { laneId: "new", direction: "-x" } }
+    ] }] }) }
+  });
+  const mining = { type: "fishbone_mine", params: { laneId: "original" } };
+  const tail = { type: "inspect_state", params: {} };
+  const task = { id: "original", actions: [mining, tail] };
+  events.emit("action-start", { task, action: mining });
+  events.emit("action-progress", { action: mining, progress: { laneId: "original", phase: "fishbone_main", mainStep: 3, direction: [1, 0, 0], dimension: "overworld" } });
+  events.emit("action-error", { task, taskId: task.id, action: mining, error: { code: "path_not_found", message: "return path blocked" } });
+  const plan = await distribution.replan({ status: { alive: true, dimension: "overworld", pos: [3, -20, 1] } }, { repair: true });
+  assert.deepEqual(plan.tasks[0].actions, [{ type: "fishbone_mine", params: { laneId: "original", direction: [1, 0, 0] } }, tail]);
+});
 
 test("material goal handoff completes the task without reporting a fishbone failure", async () => {
   const events = new EventBus(), warnings = [], completed = [];

@@ -118,11 +118,51 @@ void Engine::navigate(P goal,bool construct){
   }
   J route=J::array();for(auto p:recorded)route.push_back(jp(p));state["routes"][dimension+":"+jp(recorded.front()).dump()+"=>"+jp(goal).dump()]={{"points",route},{"dimension",dimension},{"verifiedAt",wallms()}};save();
 }
-void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpenSpace,int ironTarget){
+void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpenSpace,int ironTarget,std::optional<int> targetY,bool reuse){
   if(std::abs(v[0])+std::abs(v[2])!=1||v[1]!=0||steps<1||steps>64)throw Failure("bad_args","阶梯需水平轴方向与1到64级数量");
+  P feet=point(status()["pos"]);
+  if(targetY){
+    if(*targetY< -64||*targetY>320)throw Failure("bad_args","targetY 超出主世界高度");
+    steps=std::min(steps,(up?1:-1)*(*targetY-feet[1]));
+    if(steps<=0)return;
+  }
+  if(ironTarget>0){
+    auto inv=inventory();
+    if(count(inv,"raw_iron")>=ironTarget||count(inv,"iron_pickaxe")+count(inv,"diamond_pickaxe")+count(inv,"netherite_pickaxe")>0)return;
+  }
   const bool caveMode=!exploringCave&&hasCaveArmor(inventory());
   if(caveMode&&state.contains("constructionCaveDetour")&&state["constructionCaveDetour"].is_object()&&state["constructionCaveDetour"].value("active",false))exploreMiningCave(point(state["constructionCaveDetour"]["checkpoint"]),state["constructionCaveDetour"],up?"staircase_up":"staircase_down");
-  P feet=point(status()["pos"]),start=feet;
+  feet=point(status()["pos"]);
+  if(targetY){
+    steps=std::min(steps,(up?1:-1)*(*targetY-feet[1]));
+    if(steps<=0)return;
+  }
+  auto& stepsByDimension=state["stairSteps"][dimension];
+  if(!stepsByDimension.is_object())stepsByDimension=J::object();
+  if(reuse){
+    std::vector<std::pair<P,P>> entries;
+    for(const auto& edge:stepsByDimension){
+      P low=point(edge.at("low")),high=point(edge.at("high"));
+      if(high[1]-low[1]!=1||std::abs(high[0]-low[0])+std::abs(high[2]-low[2])!=1)continue;
+      P entry=up?low:high,exit=up?high:low;
+      if(entry[1]==feet[1]&&distance(entry,feet)<=12)entries.emplace_back(entry,exit);
+    }
+    std::stable_sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){return distance(a.first,feet)<distance(b.first,feet);});
+    for(const auto& [entry,exit]:entries){
+      if(!stand(entry)||!stand(exit)||!passable(block(add(entry,{0,2,0})))||!passable(block(add(exit,{0,2,0})))||trialChamberMarker(exit))continue;
+      try{if(feet!=entry)navigate(entry,false);}
+      catch(const Failure& e){
+        if(e.code!="path_not_found"&&e.code!="navigation_failed"&&e.code!="unreachable"&&e.code!="no_path"&&e.code!="stalled")throw;
+        if(point(status()["pos"])!=feet)throw;
+        continue;
+      }
+      feet=entry;
+      v={exit[0]-entry[0],0,exit[2]-entry[2]};
+      progress("staircase_reuse",{{"entry",jp(entry)},{"exit",jp(exit)}});
+      break;
+    }
+  }
+  P start=feet;
   int oresCollected=0,backfilled=0,lastScanStep=0;
   const int oreScanStride=3;
   const auto scan=[&](P q,std::vector<P>& harvested){
@@ -200,6 +240,7 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
   bool bypassedRoof=false;
   for(int n=0;n<steps;){
     if(n==0&&!bypassedRoof){scan(feet,harvested);feet=point(status()["pos"]);}
+    const P previousStep=feet;
     const int dugBeforeStep=blocksDug;
     P next=add(feet,{v[0],up?1:-1,v[2]});P ground=add(next,{0,-1,0});
     if(const auto marker=trialChamberMarker(next)){
@@ -304,6 +345,16 @@ void Engine::staircase(bool up,int steps,P v,std::string material,bool allowOpen
     }
     feet=walkStep(next,feet);
     }
+    const int confirmedSteps=std::abs(feet[1]-previousStep[1]);
+    for(int i=0;i<confirmedSteps;i++){
+      const P a=add(previousStep,{v[0]*i,(up?1:-1)*i,v[2]*i});
+      const P b=add(a,{v[0],up?1:-1,v[2]});
+      const P low=up?a:b,high=up?b:a;
+      const auto key=jp(low).dump()+":"+jp(high).dump();
+      if(!stepsByDimension.contains(key)&&stepsByDimension.size()>=2048)stepsByDimension.erase(stepsByDimension.begin());
+      stepsByDimension[key]={{"low",jp(low)},{"high",jp(high)}};
+    }
+    save();
     bypassedRoof=false;
     // Fresh cuts expose veins that were absent from the pre-cut scan. The
     // shared sweep repeatedly scans, repairs line of sight, and returns here.
@@ -404,7 +455,7 @@ void Engine::restoreMiningPosition(P work){
   if(point(status()["pos"])!=work)navigate(work,false);
   safeStand(work);
 }
-void Engine::approach(P p,bool localOnly){
+void Engine::approach(P p,bool localOnly,bool surfaceOnly){
   auto s=status();P feet=point(s["pos"]);if(distance(feet,p)<=2.8)return;
   std::vector<P> candidates;for(int radius:{1,2})for(int dy:{0,1,-1})for(auto v:dirs)candidates.push_back(add(p,{v[0]*radius,dy,v[2]*radius}));
   std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){return std::abs(a[1]-feet[1])<std::abs(b[1]-feet[1])||(std::abs(a[1]-feet[1])==std::abs(b[1]-feet[1])&&distance(a,feet)<distance(b,feet));});
@@ -420,7 +471,7 @@ void Engine::approach(P p,bool localOnly){
   J failures=J::array();
   for(P q:candidates){
     if(localOnly&&(distance(q,feet)>8.5||failures.size()>=3))continue;
-    if(!stand(q))continue;
+    if(!stand(q)||(surfaceOnly&&!treeSurfaceColumn(q,2)))continue;
     try{if(localOnly)rawMove(q);else navigate(q,false);return;}
     catch(const Failure&e){
       if(!std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation","no_progress"}.count(e.code))throw;
@@ -431,7 +482,7 @@ void Engine::approach(P p,bool localOnly){
   }
   throw Failure("unreachable","目标旁没有可达交互位置；已尝试同层优先的替代落点",{{"target",jp(p)},{"attempts",failures}});
 }
-bool Engine::exploreResourceGround(P origin,std::set<P>& visited){
+bool Engine::exploreResourceGround(P origin,std::set<P>& visited,bool surfaceOnly){
   const P feet=point(status()["pos"]);
   std::vector<P> candidates, observations;
   for(int radius:{8,4,2})for(P heading:dirs)for(int height:{0,1,-1,2,-2}){
@@ -443,7 +494,7 @@ bool Engine::exploreResourceGround(P origin,std::set<P>& visited){
   observe(observations);
   int attempts=0;
   for(P q:candidates){
-    if(!stand(q))continue;
+    if(!stand(q)||(surfaceOnly&&!treeSurfaceColumn(q,2)))continue;
     if(attempts++>=6)break;
     visited.insert(q);
     try{rawMove(q,true,feet);return true;}

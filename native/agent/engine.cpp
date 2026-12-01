@@ -54,7 +54,7 @@ J Engine::status(bool survival){
   if(!s.value("in_water",false)&&state.value("breathing",J::object()).value("holdingFloat",false)){api("posture",{{"jump",false}});state["breathing"]["holdingFloat"]=false;save();}
   if(!s.value("submerged",false)){auto& breathing=state["breathing"];if(!breathing.is_object())breathing=J::object();breathing["capacity"]=std::max(breathing.value("capacity",20),s.value("oxygen",20));breathing["lastAir"]={{"pos",s["pos"]},{"dimension",dimension}};}
   if(survival&&!rescue){
-    if(s.value("in_lava",false)||s.value("on_fire",false)||(s.value("health",20.0)<6&&!healingDeferred(s,state.value("combat",J::object()))))throw Failure("survival_priority","危险状态，交给 Tac");
+    if(s.value("in_lava",false)||s.value("on_fire",false))throw Failure("survival_priority","危险状态，交给 Tac");
     // Entering water is handled inside the running native task, before air
     // becomes critical. Do not abandon the task or wait for another LLM call.
     if(s.value("submerged",false)||s.value("in_water",false)||(state.contains("shoreRecovery")&&state["shoreRecovery"].is_object()&&state["shoreRecovery"].value("active",false))){reachShore();s=status(false);if(s.value("in_water",false)||s.value("submerged",false))throw Failure("survival_priority","水域脱困尚未上岸，交给 Tac");}
@@ -129,8 +129,10 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool 
         std::vector<P> neighbors;for(P d:std::array<P,6>{P{1,0,0},P{-1,0,0},P{0,1,0},P{0,-1,0},P{0,0,1},P{0,0,-1}})neighbors.push_back(add(q,d));observe(neighbors,true);
         bool exposed=false;for(P n:neighbors)if(air(block(n)))exposed=true;if(!exposed){rejected.insert(q);continue;}
         ++attempts;
-        status();harvestOre(q);if(harvested)harvested->push_back(q);mined=true;rejected.clear();
-        state["deferredOres"].erase(dimension+":"+jp(q).dump());save();progress("incidental_ore",{{"pos",jp(q)},{"block",ore},{"source",jp(around)}});break;
+        const bool collected=harvestOre(q);
+        if(collected&&harvested)harvested->push_back(q);
+        mined=true;rejected.insert(q);
+        progress("incidental_ore",{{"pos",jp(q)},{"block",ore},{"source",jp(around)},{"collected",collected}});break;
       }catch(const Failure& e){
         if(e.code=="dead"||e.code=="not_ready"||e.code=="survival_priority"||e.code=="cancelled")throw;
         if(e.code=="insufficient_tool_tier")deferOre(q,name(block(q)),e.details.value("requiredTier",3));

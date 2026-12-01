@@ -1,5 +1,18 @@
 #include "engine.hpp"
 namespace mc {
+bool Engine::treeSurfaceColumn(P position,int firstOffset){
+  if(dimension!="overworld")return false;
+  // Canopy and trunks do not make a surface stand into an underground stand.
+  // Read only within the vanilla Overworld's build height.
+  std::vector<P> overhead;
+  for(int dy=firstOffset;dy<=8&&position[1]+dy<=319;dy++)overhead.push_back(add(position,{0,dy,0}));
+  try{observe(overhead);}
+  catch(const Failure& e){if(e.code=="not_loaded"||e.code=="out_of_bounds")return false;throw;}
+  return std::all_of(overhead.begin(),overhead.end(),[&](P q){
+    const auto b=block(q);
+    return passable(b)||ends(name(b),"_leaves")||ends(name(b),"_log");
+  });
+}
 void Engine::recoverTreePillar(){
   auto& tower=state["treePillar"];
   if(!tower.is_object()||!tower.value("active",false))return;
@@ -40,7 +53,7 @@ J Engine::harvestTrees(const J& p){
   const int target=p.value("targetCount",32),radius=std::clamp(p.value("radius",24),4,48),explore=std::clamp(p.value("exploreSteps",6),0,16);
   if(target<1||target>256)throw Failure("bad_args","原木背包总目标须在1到256之间");
   auto isLog=[&](std::string n){return std::find(types.begin(),types.end(),n)!=types.end();};
-  auto total=[&](){auto inv=inventory();if(inv.value("empty_slots",1)<=0)throw Failure("inventory_full","背包已满，保留未砍完的树");int n=0;for(auto type:types)n+=count(inv,type);return n;};
+  auto total=[&](){auto inv=inventory();int n=0;for(auto type:types)n+=count(inv,type);if(n<target&&inv.value("empty_slots",1)<=0)throw Failure("inventory_full","背包已满，保留未砍完的树");return n;};
   // A server-confirmation miss can be caused by a moving target, a falling
   // player, or a protected/partially unloaded log. Treat that one log as
   // locally unavailable and continue with the rest of the connected tree;
@@ -49,17 +62,36 @@ J Engine::harvestTrees(const J& p){
   auto localFailure=[](const Failure& e){return std::set<std::string>{"path_not_found","navigation_failed","unreachable","unsafe_navigation","unsafe_excavation","falling_block_risk","protected_workarea","out_of_reach","out_of_range","no_progress","dig_unconfirmed","dig_not_applied"}.count(e.code)>0;};
   int current=total(),initial=current,mined=0,trees=0,explored=0,scans=0,incomplete=0;
   auto collectWood=[&](){collectDrops({{"types",types},{"radius",6}});current=total();};
-  P origin=point(status()["pos"]);std::set<P> rejected,visited{origin};
+  const auto start=status();P origin=point(start["pos"]);std::set<P> rejected,visited{origin};
   auto& saved=state["treeHarvest"];
   bool active=saved.is_object()&&saved.value("active",false)&&saved.value("dimension",std::string())==dimension;
+  const bool finishTree=p.value("finishTree",true);
+  if(current>=target&&(!active||!finishTree))return {{"currentCount",current},{"targetCount",target},{"mined",0},{"treesCompleted",0},{"incompleteTrees",0},{"targetReached",true}};
   std::set<P> connected;
   if(active)for(auto q:saved.value("connected",J::array()))connected.insert(point(q));
   P root=active?point(saved["root"]):origin;
   auto saveTree=[&](){J points=J::array();for(P q:connected)points.push_back(jp(q));saved={{"active",active},{"dimension",dimension},{"root",jp(root)},{"connected",points},{"updatedAt",wallms()}};save();};
   auto report=[&](std::string phase){progress(phase,{{"root",jp(root)},{"currentCount",current},{"targetCount",target},{"mined",mined},{"treesCompleted",trees},{"incompleteTrees",incomplete},{"workCompleted",std::max(0,current-initial)},{"workTotal",std::max(0,target-initial)},{"finishingTree",active&&current>=target},{"scanCount",scans}});};
   auto onPillar=[&](){auto& t=state["treePillar"];return t.is_object()&&t.value("active",false);};
+  std::optional<P> confirmedStand;
+  auto requireSurface=[&](const J& live){
+    const auto feet=point(live["pos"]);
+    const auto light=live.value("sky_light",J());
+    const bool dark=light.is_number()&&light.get<double>()==0;
+    if(dimension!="overworld"||dark||(!onPillar()&&confirmedStand!=feet&&!treeSurfaceColumn(feet,2))){
+      throw Failure("tree_surface_required","砍树需要先到达主世界地表",{{"pos",live["pos"]},{"dimension",dimension},{"skyLight",light}});
+    }
+    if(!onPillar())confirmedStand=feet;
+  };
+  requireSurface(start);
+  auto approachTree=[&](P targetBlock){
+    confirmedStand.reset();
+    approach(targetBlock,false,true);
+    requireSurface(status());
+  };
   auto climbFor=[&](P targetBlock){
     auto live=status();P feet=point(live["pos"]);auto& tower=state["treePillar"];
+    requireSurface(live);
     if(std::hypot(double(feet[0]-targetBlock[0]),double(feet[2]-targetBlock[2]))>3.0)return false;
     if(!onPillar()){
       if(!stand(feet))return false;
@@ -70,6 +102,7 @@ J Engine::harvestTrees(const J& p){
     P base=point(tower["base"]);
     while(true){
       live=status();feet=point(live["pos"]);
+      requireSurface(live);
       double reach=std::hypot(std::hypot(targetBlock[0]+.5-live["pos"][0].get<double>(),targetBlock[2]+.5-live["pos"][2].get<double>()),targetBlock[1]+.5-live["pos"][1].get<double>()-1.62);
       if(reach<=4.2)return true;
       if(feet[0]!=base[0]||feet[2]!=base[2]||feet[1]-base[1]>=24||targetBlock[1]<=feet[1])return false;
@@ -98,7 +131,7 @@ J Engine::harvestTrees(const J& p){
   };
   std::vector<P> candidates;
   while(current<target||active){
-    auto s=status();P feet=point(s["pos"]);
+    auto s=status();P feet=point(s["pos"]);requireSurface(s);
     // Keep a batch of the current tree's logs. Re-scan on exhaustion or after
     // four removals, rather than re-discovering and choosing a new tree per log.
     if(candidates.empty()){
@@ -107,8 +140,14 @@ J Engine::harvestTrees(const J& p){
       std::map<P,std::string> logs;
       for(auto b:list)if(b.contains("pos")&&isLog(name(b))&&!protectedAt(point(b["pos"])))logs[point(b["pos"])]=name(b);
       if(!active){
-        double nearest=1e9;bool found=false;
-        for(auto entry:logs)if(!rejected.count(entry.first)&&distance(feet,entry.first)<nearest){root=entry.first;nearest=distance(feet,root);found=true;}
+        bool found=false;
+        std::vector<P> roots;
+        for(const auto& entry:logs)if(!rejected.count(entry.first))roots.push_back(entry.first);
+        std::stable_sort(roots.begin(),roots.end(),[&](P a,P b){return distance(feet,a)<distance(feet,b);});
+        for(P q:roots){
+          if(!treeSurfaceColumn(q,1)){rejected.insert(q);continue;}
+          root=q;found=true;break;
+        }
         if(found){connected.clear();connected.insert(root);active=true;}
       }
       if(active){
@@ -132,7 +171,8 @@ J Engine::harvestTrees(const J& p){
       }
       if(candidates.empty()){
         if(explored++>=explore)throw Failure("resource_unavailable","附近没有可达树木",{{"currentCount",current},{"mined",mined},{"incompleteTrees",incomplete}});
-        if(!exploreResourceGround(origin,visited))throw Failure("resource_unavailable","没有可达树木或中距探索位置",{{"currentCount",current},{"mined",mined}});
+        confirmedStand.reset();
+        if(!exploreResourceGround(origin,visited,true))throw Failure("resource_unavailable","没有可达树木或地表探索位置",{{"currentCount",current},{"mined",mined}});
         continue;
       }
       tool(true);
@@ -147,24 +187,28 @@ J Engine::harvestTrees(const J& p){
     P q=candidates.front();candidates.erase(candidates.begin());
     try{
       if(!isLog(name(block(q,true))))continue;
+      if(!treeSurfaceColumn(q,1))throw Failure("unsafe_excavation","原木上方有非树冠遮盖",{{"pos",jp(q)}});
       // Eye-to-block reach includes the upper trunk. The old feet-distance
       // 2.8 rule rejected normal birch crowns despite being in digging reach.
       if(eyeDistance(q)>4.2){
         if(onPillar()){
-          if(!climbFor(q)){recoverTreePillar();approach(q);if(!climbFor(q))throw Failure("out_of_reach","当前柱线不能触及树枝");}
+          if(!climbFor(q)){recoverTreePillar();approachTree(q);if(!climbFor(q))throw Failure("out_of_reach","当前柱线不能触及树枝");}
         }else{
-          try{approach(q);}catch(const Failure&e){if(!localFailure(e))throw;}
-          auto live=status();s=live;
+          try{approachTree(q);}catch(const Failure&e){if(!localFailure(e))throw;}
+          s=status();requireSurface(s);
           if(eyeDistance(q)>4.2&&!climbFor(q))throw Failure("out_of_reach","没有可垫高的树冠工作位置");
         }
       }
       if(mined%8==0)tool(true);
+      requireSurface(status());
+      if(!treeSurfaceColumn(q,1))throw Failure("unsafe_excavation","原木上方有非树冠遮盖",{{"pos",jp(q)}});
       if(!isLog(name(block(q,true)))){candidates.clear();continue;}
       dig(q,!onPillar(),false,false);mined++;current=total();
       // /dig collect can leave drops on ledges or at the old trunk. Only
       // supplement pickup when the bag did not grow, avoiding a detour per log.
       if(!onPillar()&&current<initial+mined&&mined%4==0)collectWood();
       report("tree_harvest");
+      if(current>=target&&!finishTree)break;
       if(mined%4==0)candidates.clear();
     }catch(const Failure&e){
       if(!localFailure(e))throw;

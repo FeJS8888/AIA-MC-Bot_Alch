@@ -64,6 +64,41 @@ test('staircase scans incidental ores periodically instead of before and after e
   });
 });
 
+test('staircase reuses a nearby recorded route in reverse and stops at targetY', async () => {
+  const world = miningWorld(([x, y]) => y < 64 + x ? 'stone' : 'air');
+  await scenario(world.api, async bridge => {
+    await bridge.run('staircase_up', { direction: 'x', steps: 8, targetY: 67 }).promise;
+    assert.deepEqual(world.pos, [3.5, 67, .5]);
+    await bridge.run('move_to', { target: [3, 67, 2] }).promise;
+    const phases = [];
+    await bridge.run('staircase_down', { direction: 'z', steps: 8, targetY: 64 }, {
+      onProgress: event => phases.push(event.phase)
+    }).promise;
+    assert.ok(phases.includes('staircase_reuse'));
+    assert.deepEqual(world.pos, [.5, 64, .5]);
+    assert.deepEqual(world.digs, []);
+  });
+});
+
+test('staircase leaves uncollected ore open and records the missing pickup', async () => {
+  const ore = [0, 65, 1];
+  const world = miningWorld(([x, y, z]) => [x, y, z].join(',') === ore.join(',') ? 'deepslate_diamond_ore'
+    : x === 0 && z === 0 && y >= 64 ? 'air' : 'stone', () => [ore]);
+  const request = world.api.request;
+  world.api.request = async (url, options) => {
+    if (url === '/get_entities') return { ok: true, result: { entities: [] } };
+    const reply = await request(url, options);
+    if (url === '/inventory') reply.result.items = reply.result.items.filter(item => item.name !== 'diamond');
+    return reply;
+  };
+  await scenario(world.api, async bridge => {
+    const { state } = await bridge.run('staircase_up', { direction: 'x', steps: 1 }).promise;
+    assert.ok(world.digs.some(pos => pos.join(',') === ore.join(',')));
+    assert.ok(!world.placements.some(pos => pos.join(',') === ore.join(',')));
+    assert.equal(state.uncollectedOres['overworld:[0,65,1]'].item, 'diamond');
+  });
+});
+
 function swimmingWorld({ceiling=false,trapped=false,capacity=400,plants=false,broad=false,shaft=false,dive=false}={}){
   let pos=[.5,60,.5],oxygen=capacity,jumping=false;const controls=[],postures=[];
   const block=q=>{
@@ -140,7 +175,7 @@ test('cave interruption preserves the fishbone checkpoint across jobs and avoids
   const request=world.api.request;
   world.api.request=async(url,options)=>{
     const reply=await request(url,options);
-    if(url==='/status'&&interrupt&&world.pos[2]>2)reply.result.health=4;
+    if(url==='/status'&&interrupt&&world.pos[2]>2)reply.result.on_fire=true;
     return reply;
   };
   await scenario(world.api,async bridge=>{

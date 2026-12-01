@@ -159,8 +159,8 @@ J Engine::fishbone(const J& p){
   };
   auto terminated=[&](){
     if(!stopReason.empty())return true;
-    try{auto s=status();if(stopWhen.count("danger")&&(s.value("in_lava",false)||s.value("on_fire",false)||s.value("health",20.0)<6)){stopReason="danger";return true;}}
-    catch(const Failure& e){if(e.code=="dead"||e.code=="not_ready"){stopReason="danger";return true;}throw;}
+    try{status();}
+    catch(const Failure& e){if(e.code=="dead"||e.code=="not_ready"||e.code=="survival_priority"){stopReason="danger";return true;}throw;}
     if(stopWhen.count("no_tool")||stopWhen.count("inventory_full")){auto inv=inventory();if(armorMaterialsReady(inv)){stopReason="target_reached";return true;}inv=tidyMiningInventory(inv);if(inv.value("empty_slots",1)>0)inv=maintainMiningTools(inv);if(stopWhen.count("inventory_full")&&inv.value("empty_slots",1)<=0){stopReason="inventory_full";return true;}if(stopWhen.count("no_tool")){bool hasPick=false;for(auto tier:{"netherite","diamond","iron","stone","wooden","golden"})if(count(inv,std::string(tier)+"_pickaxe")>0)hasPick=true;if(!hasPick){stopReason="no_tool";return true;}}}
     return false;
   };
@@ -204,8 +204,8 @@ J Engine::fishbone(const J& p){
       throw Failure("trial_chamber_boundary","鱼骨矿道绕开试炼大厅",{{"pos",jp(next)},{"marker",jp(*marker)},{"block",name(block(*marker))}});
     corridor(next,"",!avoidCaves,false);
   };
-  auto timedProgress=[&](std::string phase,J fields){int mainLength=saved.value("mainFinished",false)?mainStep:length;fields["workCompleted"]=std::max(0,completedWork()-initialWork);fields["workTotal"]=std::max(0,mainLength+2*(mainLength/every)*branch-initialWork);progress(phase,fields);};
-  timedProgress("fishbone_layout",{{"laneId",lane},{"origin",jp(origin)},{"end",jp(mainEnd)}});
+  auto timedProgress=[&](std::string phase,J fields){int mainLength=saved.value("mainFinished",false)?mainStep:length;fields["workCompleted"]=std::max(0,completedWork()-initialWork);fields["workTotal"]=std::max(0,mainLength+2*(mainLength/every)*branch-initialWork);fields["mainStep"]=mainStep;fields["dimension"]=dimension;progress(phase,fields);};
+  timedProgress("fishbone_layout",{{"laneId",lane},{"origin",jp(origin)},{"end",jp(mainEnd)},{"direction",jp(v)},{"resumeParams",{{"laneId",lane},{"direction",jp(v)}}}});
   auto exploreDetour=[&](P checkpoint){
     auto& detour=saved["caveDetour"];
     if(canExploreCaves||(detour.is_object()&&detour.value("active",false)))
@@ -266,7 +266,9 @@ J Engine::fishbone(const J& p){
       }
       if(!stopReason.empty()||!mined)break;
     }
-    if(terminated()||!stopReason.empty())return;restoreMiningPosition(returnTo);
+    if(stopReason=="danger"||stopReason=="no_tool"||stopReason=="inventory_full")return;
+    restoreMiningPosition(returnTo);
+    if(terminated())return;
     illuminate(returnTo,v);exploreDetour(returnTo);swept=true;lastSweep=returnTo;sweptAt=blocksDug;
   };
   sweepNearby(saved.contains("lastPos")?point(saved["lastPos"]):mainEnd);
@@ -285,14 +287,16 @@ J Engine::fishbone(const J& p){
       }
       if((e.code=="survival_priority"&&stopWhen.count("danger"))||(e.code=="missing_tool"&&stopWhen.count("no_tool"))){stopReason=e.code=="missing_tool"?"no_tool":"danger";break;}throw;
     }
-    mainEnd=hub;mainStep=i;saved["end"]=jp(mainEnd);saved["mainStep"]=mainStep;saved["phase"]="main";save();done++;
-    saved["lastPos"]=jp(mainEnd);save();sweepNearby(mainEnd);timedProgress("fishbone_main",{{"completed",done},{"total",length},{"origin",jp(origin)},{"end",jp(mainEnd)},{"laneId",lane},{"blocksDug",blocksDug-startDug},{"oresCollected",oreMined()}});
+    mainEnd=hub;mainStep=i;saved["end"]=jp(mainEnd);saved["mainStep"]=mainStep;saved["phase"]="main";done++;
+    saved["lastPos"]=jp(mainEnd);save();timedProgress("fishbone_main",{{"completed",done},{"total",length},{"origin",jp(origin)},{"end",jp(mainEnd)},{"laneId",lane},{"direction",jp(v)},{"blocksDug",blocksDug-startDug},{"oresCollected",oreMined()}});
+    sweepNearby(mainEnd);
   }
   if(mainStep>=length)saved["mainFinished"]=true;
   if(needsMore()&&branchHub<=mainStep){
     saved["phase"]="branches";save();
     for(int h=branchHub;h<=mainStep&&needsMore();h+=every){
       P hub=add(origin,{v[0]*h,0,v[2]*h});if(point(status(false)["pos"])!=hub)navigate(hub);sweepNearby(hub);
+      if(!needsMore())break;
       for(int si=branchSign;si<2&&needsMore();si++){
         int sign=si==0?-1:1;P branchEnd=add(hub,{side[0]*branchStep*sign,0,side[2]*branchStep*sign});
         J* record=nullptr;for(auto& entry:saved["branches"])if(entry.value("hub",J())==jp(hub)&&entry.value("sign",0)==sign){record=&entry;break;}
@@ -311,7 +315,7 @@ J Engine::fishbone(const J& p){
             }
             branchEnd=next;branchStep=step;(*record)["end"]=jp(branchEnd);if(step>=branch)(*record)["complete"]=true;
             saved["lastPos"]=jp(branchEnd);saved["branchHub"]=h;saved["branchSign"]=si;saved["branchStep"]=step;save();sweepNearby(branchEnd);
-            timedProgress("fishbone_branch",{{"hub",jp(hub)},{"end",jp(branchEnd)},{"laneId",lane},{"blocksDug",blocksDug-startDug},{"oresCollected",oreMined()}});
+            timedProgress("fishbone_branch",{{"hub",jp(hub)},{"end",jp(branchEnd)},{"laneId",lane},{"direction",jp(v)},{"blocksDug",blocksDug-startDug},{"oresCollected",oreMined()}});
           }
         }
         if(!stopReason.empty())break;
@@ -336,6 +340,7 @@ J Engine::run(std::string job,const J& p){
   // can navigate elsewhere. Survival and death recovery keep priority.
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot")recoverTreePillar();
   if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot"&&state.contains("oreScaffold")&&state["oreScaffold"].is_object()&&state["oreScaffold"].value("active",false)){status();recoverOreScaffold();}
+  if(job!="combat"&&job!="jump_attack"&&job!="survive"&&job!="recover_loot")recoverTemporaryFacilities();
   if(job=="explore_cave"||job=="gather_resources"){J q=p;q["mode"]=job=="explore_cave"?"cave":"surface";return explore(q);}
   if(job=="enchant_equipment"||job=="build_enchanting_area"){J q=p;q["mode"]=job=="build_enchanting_area"?"build":"enchant";return enchanting(q);}
   if(job=="chop_tree")return gather(p,true);if(job=="mine_vein")return gather(p,false);if(job=="fishbone_mine")return fishbone(p);if(job=="collect_drops")return collectDrops(p);
@@ -343,7 +348,12 @@ J Engine::run(std::string job,const J& p){
   if(job=="staircase_up"||job=="staircase_down"){
     bool up=job=="staircase_up";int steps=p.value("steps",8);P v=direction(p);
     const bool allowOpen=p.value("allowOpenSpace",true)||hasCaveArmor(inventory());
-    staircase(up,steps,v,p.value("material",std::string()),allowOpen,up?0:std::clamp(p.value("ironTarget",0),0,3));return {{"pos",status()["pos"]},{"direct",false}};
+    std::optional<int> targetY;
+    if(p.contains("targetY")){
+      if(!p["targetY"].is_number_integer())throw Failure("bad_args","targetY 须为整数");
+      targetY=p["targetY"].get<int>();
+    }
+    staircase(up,steps,v,p.value("material",std::string()),allowOpen,up?0:std::clamp(p.value("ironTarget",0),0,3),targetY,true);return {{"pos",status()["pos"]},{"direct",false}};
   }
   if(job=="bridge_to"){bridge(point(p.at("target")),p.value("material",std::string()));return {{"pos",status()["pos"]}};}
   if(job=="place"){std::string item=p.value("item",std::string());if(item.empty()||!p.contains("pos"))throw Failure("bad_args","place 需要 item 和 pos");P target=point(p["pos"]);if(item=="chest"||item=="furnace"||item=="crafting_table")target=placeFacility(item,target);else place(target,item);return {{"placed",item},{"pos",jp(target)}};}
