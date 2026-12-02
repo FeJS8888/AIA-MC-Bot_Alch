@@ -59,7 +59,7 @@ J Engine::harvestTrees(const J& p){
   // locally unavailable and continue with the rest of the connected tree;
   // /dig confirmation remains mandatory and the coordinate is recorded as
   // rejected for this harvest pass.
-  auto localFailure=[](const Failure& e){return std::set<std::string>{"path_not_found","navigation_failed","unreachable","unsafe_navigation","unsafe_excavation","falling_block_risk","protected_workarea","out_of_reach","out_of_range","no_progress","dig_unconfirmed","dig_not_applied"}.count(e.code)>0;};
+  auto localFailure=[](const Failure& e){return std::set<std::string>{"path_not_found","navigation_failed","unreachable","unsafe_navigation","unsafe_excavation","falling_block_risk","protected_workarea","out_of_reach","out_of_range","no_progress","dig_unconfirmed","dig_not_applied","place_failed","place_not_applied","scaffold_position"}.count(e.code)>0;};
   int current=total(),initial=current,mined=0,trees=0,explored=0,scans=0,incomplete=0;
   auto collectWood=[&](){collectDrops({{"types",types},{"radius",6}});current=total();};
   const auto start=status();P origin=point(start["pos"]);std::set<P> rejected,visited{origin};
@@ -77,8 +77,8 @@ J Engine::harvestTrees(const J& p){
   auto requireSurface=[&](const J& live){
     const auto feet=point(live["pos"]);
     const auto light=live.value("sky_light",J());
-    const bool dark=light.is_number()&&light.get<double>()==0;
-    if(dimension!="overworld"||dark||(!onPillar()&&confirmedStand!=feet&&!treeSurfaceColumn(feet,2))){
+    const bool darkBelowSeaLevel=feet[1]<0&&light.is_number()&&light.get<double>()==0;
+    if(dimension!="overworld"||darkBelowSeaLevel||(!onPillar()&&confirmedStand!=feet&&!treeSurfaceColumn(feet,2))){
       throw Failure("tree_surface_required","砍树需要先到达主世界地表",{{"pos",live["pos"]},{"dimension",dimension},{"skyLight",light}});
     }
     if(!onPillar())confirmedStand=feet;
@@ -115,13 +115,27 @@ J Engine::harvestTrees(const J& p){
       }
       std::string material;
       try{material=filler();}
-      catch(const Failure& e){if(e.code=="missing_item")return false;throw;}
+      catch(const Failure& e){
+        if(e.code!="missing_item")throw;
+        P soil;bool found=false;
+        for(int radius=1;radius<=2&&!found;radius++)for(P d:dirs){
+          P q=add(feet,{d[0]*radius,0,d[2]*radius});
+          if(q==base||protectedAt(q))continue;
+          const auto b=block(q,true),under=block(add(q,{0,-1,0}),true);
+          if(name(b)!="dirt"&&name(b)!="grass_block")continue;
+          if(falling(block(add(q,{0,1,0}),true))||!support(under))continue;
+          soil=q;found=true;break;
+        }
+        if(!found)return false;
+        dig(soil,true,false,false);
+        if(point(status()["pos"])!=feet)return false;
+        try{material=filler();}
+        catch(const Failure& missing){if(missing.code=="missing_item")return false;throw;}
+      }
       if(protectedAt(feet)||!air(block(feet,true)))return false;
       safeStand(feet);
-      api("control",{{"jump",true},{"ms",300}});auto airborne=status();
-      if(airborne["pos"][1].get<double>()<feet[1]+.9)throw Failure("no_progress","树冠垫高跳跃不足，未放方块");
       tower["placed"].push_back({{"pos",jp(feet)},{"item",material},{"confirmed",false}});save();
-      api("place",{{"item",material},{"pos",jp(feet)}});
+      pillar(1,material);
       if(name(block(feet,true))!=material)throw Failure("place_not_applied","树冠垫块未确认，保留恢复记录");
       tower["placed"].back()["confirmed"]=true;save();
       auto landed=status();if(point(landed["pos"])!=add(feet,{0,1,0})&&!landed.value("on_ground",true)){api("control",{{"ms",100}});landed=status();}

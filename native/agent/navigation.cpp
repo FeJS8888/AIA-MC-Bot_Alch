@@ -390,7 +390,20 @@ void Engine::pillar(int height,std::string material){
     auto item=material.empty()?filler():material;if(count(inventory(),item)<1)throw Failure("missing_item","垫高材料不足");
     try{
       if(before.value("supports_jump_place",false)){
-        api("place",{{"item",item},{"pos",jp(feet)},{"jump",true}});
+        try{api("place",{{"item",item},{"pos",jp(feet)},{"jump",true}});}
+        catch(const Failure& first){
+          static const std::set<std::string> retryable={"no_progress","place_failed","blocked_by_self","place_not_applied"};
+          if(!retryable.count(first.code))throw;
+          if(name(block(feet,true))!=item){
+            auto current=status();
+            if(current["pos"][1].get<double>()<feet[1]+.9){
+              api("control",{{"jump",true},{"ms",300}});
+              current=status();
+            }
+            if(current["pos"][1].get<double>()<feet[1]+.9)throw;
+            if(name(block(feet,true))!=item)api("place",{{"item",item},{"pos",jp(feet)}});
+          }
+        }
       }else{
         api("control",{{"jump",true},{"ms",300}});
         if(status()["pos"][1].get<double>()<feet[1]+0.9)throw Failure("no_progress","跳跃高度不足");
@@ -457,7 +470,12 @@ void Engine::restoreMiningPosition(P work){
 }
 void Engine::approach(P p,bool localOnly,bool surfaceOnly){
   auto s=status();P feet=point(s["pos"]);if(distance(feet,p)<=2.8)return;
-  std::vector<P> candidates;for(int radius:{1,2})for(int dy:{0,1,-1})for(auto v:dirs)candidates.push_back(add(p,{v[0]*radius,dy,v[2]*radius}));
+  std::vector<int> heights={p[1],p[1]+1,p[1]-1};
+  if(surfaceOnly)for(int offset:{0,1,-1,2,-2})heights.push_back(feet[1]+offset);
+  std::sort(heights.begin(),heights.end(),[&](int a,int b){return std::abs(a-feet[1])<std::abs(b-feet[1]);});
+  heights.erase(std::unique(heights.begin(),heights.end()),heights.end());
+  std::vector<P> candidates;
+  for(int radius:{1,2})for(int y:heights)for(auto v:dirs)candidates.push_back({p[0]+v[0]*radius,y,p[2]+v[2]*radius});
   std::stable_sort(candidates.begin(),candidates.end(),[&](P a,P b){return std::abs(a[1]-feet[1])<std::abs(b[1]-feet[1])||(std::abs(a[1]-feet[1])==std::abs(b[1]-feet[1])&&distance(a,feet)<distance(b,feet));});
   if(localOnly){
     std::vector<P> observations;

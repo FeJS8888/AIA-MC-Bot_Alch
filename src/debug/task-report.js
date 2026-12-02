@@ -3,7 +3,9 @@ import path from 'node:path';
 
 // Local reporting only: task results never cause an additional model call.
 export async function appendTaskReport(kind, event, snapshot) {
-  const session=JSON.parse(await readFile('data/debug-session.json','utf8'));
+  let session;
+  try { session=JSON.parse(await readFile('data/debug-session.json','utf8')); }
+  catch (error) { if(error.code==='ENOENT')return;throw error; }
   if(!session.active||Date.now()>session.deadline||!session.reportFile)return;
   const root=path.resolve('docs'),file=path.resolve(session.reportFile);
   if(!file.startsWith(root+path.sep))return;

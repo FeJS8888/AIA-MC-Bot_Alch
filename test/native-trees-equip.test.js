@@ -263,31 +263,59 @@ const workshopJob = { mode: "craft", items: [{ item: "stone_axe", count: 1, tota
 
 test("high tree is harvested by climbing a recorded pillar then dismantling it to the ground", async () => {
   const logs = new Map(Array.from({ length: 12 }, (_, i) => [[1, 64 + i, 0].join(","), [1, 64 + i, 0]]));
-  const tower = new Map(), events = [];let pos = [0.5, 64, 0.5], wood = 0, held = "stone_axe";
+  const tower = new Map(), events = [];let pos = [0.5, 64, 0.5], wood = 0, dirt = 0, held = "stone_axe",rejectJump=true;
   await fixture({ async request(url, { body = {} } = {}) {
     const key = body.pos?.join(",");
-    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos, dimension: "overworld", on_ground: true, held: { name: held, count: 1, slot: 36 } } };
-    if (url === "/inventory") return { ok: true, result: { items: [{ name: "stone_axe", count: 1, slot: 36 }, { name: "stone_pickaxe", count: 1, slot: 37 }, { name: "dirt", count: 32 }, { name: "birch_log", count: wood }], empty_slots: 30 } };
-    if (url === "/get_block") return { ok: true, result: { name: logs.has(key) ? "birch_log" : tower.get(key) || (body.pos[1] < 64 ? "dirt" : "air"), diggable: true } };
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos, dimension: "overworld", on_ground: true, supports_jump_place: true, held: { name: held, count: 1, slot: 36 } } };
+    if (url === "/inventory") return { ok: true, result: { items: [{ name: "stone_axe", count: 1, slot: 36 }, { name: "stone_pickaxe", count: 1, slot: 37 }, ...(dirt ? [{ name: "dirt", count: dirt }] : []), { name: "birch_log", count: wood }], empty_slots: 30 } };
+    if (url === "/get_block") return { ok: true, result: { name: logs.has(key) ? "birch_log" : tower.get(key) || (key === "-1,64,0" && !dirt ? "dirt" : body.pos[1] < 64 ? "dirt" : "air"), diggable: true } };
     if (url === "/find_blocks") return { ok: true, result: { blocks: [...logs.values()].map(pos => ({ pos, name: "birch_log" })) } };
     if (url === "/get_entities") { assert.equal(pos[1], 64, "pickup must wait until ground return");return { ok: true, result: { entities: [] } }; }
     if (url === "/move_to") { assert.equal(pos[1], 64, "do not navigate away from a high pillar");pos = [body.x, body.y, body.z];return { ok: true, result: {} }; }
     if (url === "/control") { if (body.jump) pos = [pos[0], pos[1] + 1, pos[2]];return { ok: true, result: {} }; }
     if (url === "/equip") { held = body.item;return { ok: true, result: {} }; }
-    if (url === "/place") { tower.set(key, body.item);events.push(["up", body.pos[1]]);return { ok: true, result: {} }; }
+    if (url === "/place") {
+      if(body.jump&&rejectJump){rejectJump=false;return {ok:false,error:{code:"place_failed",message:"simulated jump-place rejection"}};}
+      tower.set(key, body.item);
+      if(body.jump)pos=[pos[0],pos[1]+1,pos[2]];
+      events.push(["up", body.pos[1]]);
+      return { ok: true, result: {} };
+    }
     if (url === "/dig") {
       assert.ok(Math.hypot(body.pos[0] + .5 - pos[0], body.pos[1] + .5 - pos[1] - 1.62, body.pos[2] + .5 - pos[2]) <= 4.2);
       if (logs.delete(key)) wood++;
+      else if(key === "-1,64,0"){dirt++;assert.equal(body.collect,true);}
       else { assert.equal(body.collect, false);assert.ok(tower.delete(key), "only dismantle recorded placed blocks");assert.ok(body.pos[1] >= 64);pos = [pos[0], pos[1] - 1, pos[2]];events.push(["down", body.pos[1]]); }
       return { ok: true, result: {} };
     }
     throw new Error(`unexpected ${url}`);
   } }, async bridge => {
     const outcome = await bridge.run("chop_tree", { targetCount: 1 }).promise;
-    assert.equal(outcome.result.mined, 12);assert.equal(logs.size, 0);assert.equal(tower.size, 0);
+    assert.equal(outcome.result.mined, 12);assert.equal(logs.size, 0);assert.equal(tower.size, 0);assert.ok(dirt>0);assert.equal(rejectJump,false);
     assert.equal(pos[1], 64);assert.ok(events.some(([phase]) => phase === "up"));
     assert.deepEqual(events.filter(([p]) => p === "down").map(([, y]) => y), events.filter(([p]) => p === "up").map(([, y]) => y).reverse());
     assert.equal(outcome.state.treePillar.active, false);
+  });
+});
+
+test("zero sky light in daytime does not misclassify an open snowy surface as underground", async () => {
+  const logs = new Map([["1,64,0", [1, 64, 0]]]);
+  let chopped=0;
+  await fixture({async request(url,{body={}}={}){
+    if(url==="/status")return {ok:true,result:{alive:true,ready:true,health:20,pos:[.5,64,.5],dimension:"overworld",sky_light:0,is_day:true,held:{name:"stone_axe"}}};
+    if(url==="/inventory")return {ok:true,result:{items:[{name:"stone_axe",count:1},{name:"oak_log",count:chopped}],empty_slots:30}};
+    if(url==="/find_blocks")return {ok:true,result:{blocks:[...logs.values()].map(pos=>({pos,name:"oak_log"}))}};
+    if(url==="/get_entities")return {ok:true,result:{entities:[]}};
+    if(url==="/get_block"){
+      const key=body.pos.join(",");
+      return {ok:true,result:{name:logs.has(key)?"oak_log":body.pos[1]<64?"grass_block":"air",diggable:true}};
+    }
+    if(url==="/dig"){assert.ok(logs.delete(body.pos.join(",")));chopped++;return {ok:true,result:{}};}
+    throw new Error(`unexpected ${url}`);
+  }},async bridge=>{
+    const {result}=await bridge.run("chop_tree",{targetCount:1}).promise;
+    assert.equal(result.targetReached,true);
+    assert.equal(chopped,1);
   });
 });
 
