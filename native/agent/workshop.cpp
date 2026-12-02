@@ -228,6 +228,21 @@ J Engine::craft(std::string item,int requested,J table,bool reclaim){
   std::function<bool(std::string,int)> plan=[&](std::string product,int wanted){int have=count(simulated,product);if(have>=wanted)return true;int deficit=wanted-have;if(active.count(product)){missing.push_back({{"item",product},{"need",deficit},{"available",have},{"reason","recipe_cycle"}});return false;}active.insert(product);J pre;try{pre=recipes(product,deficit,simulated);}catch(const Failure&e){active.erase(product);missing.push_back({{"item",product},{"need",deficit},{"available",have},{"reason",e.code}});return false;}
     for(auto it=pre["needs"].begin();it!=pre["needs"].end();++it){std::string ingredient=it.key();int required=it.value().get<int>();if(count(simulated,ingredient)<required)plan(ingredient,required);}
     try{pre=recipes(product,deficit,simulated);}catch(const Failure&e){pre={{"missing",J::array({J{{"item",product},{"need",deficit},{"available",count(simulated,product)},{"reason",e.code}}})}};}
+    // Producing one ingredient can consume inventory that was already
+    // planned for a sibling ingredient. For example, a wooden pickaxe needs
+    // three planks and two sticks. If one stick is already carried, making
+    // the second stick consumes two of those planks, so the original plank
+    // plan must be re-evaluated and topped up from logs before rejecting it.
+    for(int repair=0;repair<8&&!pre.value("missing",J::array()).empty();repair++){
+      bool progressed=false;
+      for(const auto& lack:pre["missing"]){
+        std::string ingredient=lack.value("item",std::string());int required=lack.value("need",0);
+        if(ingredient.empty()||required<1)continue;int before=count(simulated,ingredient);
+        if(plan(ingredient,required)&&count(simulated,ingredient)>before)progressed=true;
+      }
+      if(!progressed)break;
+      try{pre=recipes(product,deficit,simulated);}catch(const Failure&e){pre={{"missing",J::array({J{{"item",product},{"need",deficit},{"available",count(simulated,product)},{"reason",e.code}}})}};}
+    }
     if(!pre.value("missing",J::array()).empty()){for(auto lack:pre["missing"])missing.push_back(lack);active.erase(product);return false;}
     for(auto it=pre["needs"].begin();it!=pre["needs"].end();++it)adjust(it.key(),-it.value().get<int>());adjust(product,pre.value("produced",deficit));steps.push_back({product,deficit});active.erase(product);return true;};
   // requested is an additional quantity. The DAG's internal wanted value is
@@ -235,12 +250,25 @@ J Engine::craft(std::string item,int requested,J table,bool reclaim){
   const int targetTotal=count(simulated,item)+requested;
   J originalInventory=simulated,rootRecipe=recipes(item,requested,simulated);bool planned=plan(item,targetTotal);
   if(!planned||!missing.empty()){J preflight={{"item",item},{"requested",requested},{"steps",J::array()},{"missing",missing}};for(auto& step:steps)preflight["steps"].push_back({{"item",step.first},{"count",step.second}});progress("preflight",preflight);throw Failure("missing_ingredients","配方 DAG 从原料到成品仍有缺口；未调用 /craft",preflight);}
-  bool tableAvailable=false;if(rootRecipe.value("table",false)){try{facility("crafting_table",J::object());tableAvailable=true;}catch(const Failure&e){if(e.code!="missing_facility")throw;}}
+  bool tableAvailable=false;P tablePosition{};
+  if(rootRecipe.value("table",false)){
+    try{
+      J station=J::object();if(!table.is_null())station["target"]=table;
+      tablePosition=facility("crafting_table",station);tableAvailable=true;
+    }catch(const Failure&e){if(e.code!="missing_facility")throw;}
+  }
   if(rootRecipe.value("table",false)&&!tableAvailable&&count(originalInventory,"crafting_table")<1){simulated=originalInventory;steps.clear();missing=J::array();active.clear();planned=plan("crafting_table",1)&&plan(item,targetTotal);}
   J preflight={{"item",item},{"requested",requested},{"steps",J::array()},{"missing",missing}};for(auto& step:steps)preflight["steps"].push_back({{"item",step.first},{"count",step.second}});progress("preflight",preflight);
   if(!planned||!missing.empty())throw Failure("missing_ingredients","配方 DAG 从原料到成品仍有缺口；未调用 /craft",preflight);
   const bool stationAvailable=tableAvailable;
-  auto craftSingle=[&](const std::string& product,int amount){auto beforeInv=inventory();auto single=recipes(product,amount,beforeInv);if(!single["missing"].empty())throw Failure("missing_ingredients","合成依赖的材料已变化，未调用 /craft",single);if(single.value("table",false)){J targetTable=J::object();if(!table.is_null())targetTable["target"]=table;try{facility("crafting_table",targetTable);}catch(const Failure&e){if(e.code!="missing_facility")throw;
+  auto craftSingle=[&](const std::string& product,int amount){
+    auto beforeInv=inventory();auto single=recipes(product,amount,beforeInv);
+    if(!single["missing"].empty())throw Failure("missing_ingredients","合成依赖的材料已变化，未调用 /craft",single);
+    P stationPosition=tablePosition;
+    if(single.value("table",false)&&!tableAvailable){
+      J targetTable=J::object();if(!table.is_null())targetTable["target"]=table;
+      try{stationPosition=facility("crafting_table",targetTable);}
+      catch(const Failure&e){if(e.code!="missing_facility")throw;
       if(count(inventory(),"crafting_table")<1)craft("crafting_table",1);
       P feet=point(status()["pos"]);
       try{placeFacility("crafting_table",add(feet,{1,0,0}),true);}
@@ -248,8 +276,16 @@ J Engine::craft(std::string item,int requested,J table,bool reclaim){
         if(failure.code!="missing_facility_space")throw;
         throw Failure("temporary_workbench_unavailable","附近没有可安全使用的临时工作台位置；未调用目标合成",failure.details);
       }
-    }}
-    int before=count(inventory(),product);J result=api("craft",{{"item",product},{"count",amount}});int gained=count(inventory(),product)-before;if(gained<amount)throw Failure("craft_incomplete","合成未达到请求数量",{{"item",product},{"gained",gained},{"requested",amount},{"result",result}});return gained;};
+      stationPosition=facility("crafting_table",J::object());
+      }
+    }
+    J params={{"item",product},{"count",amount}};
+    if(single.value("table",false))params["table"]=jp(stationPosition);
+    int before=count(inventory(),product);J result=api("craft",params);
+    int gained=count(inventory(),product)-before;
+    if(gained<amount)throw Failure("craft_incomplete","合成未达到请求数量",{{"item",product},{"gained",gained},{"requested",amount},{"result",result}});
+    return gained;
+  };
   J crafted=J::array();for(auto& step:steps){if(step.first=="crafting_table"&&stationAvailable)continue;craftSingle(step.first,step.second);crafted.push_back({{"item",step.first},{"count",step.second}});}if(reclaim)reclaimWorkbench();return {{"crafted",item},{"requested",requested},{"steps",crafted},{"preflight",preflight}};
 }
 J Engine::workshop(const J& p){

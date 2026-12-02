@@ -2377,17 +2377,26 @@ const api = {
       ...(healthBefore !== null ? { target_health_before: healthBefore, target_health_after: healthAfter } : {})
     }
   },
-  async craft(s, { item, count = 1 }) {
+  async craft(s, { item, count = 1, table: requestedTable }) {
     if (!s.bot) fail('not_connected', 'bot not connected')
     const it = s.mcData.itemsByName[item]
     if (!it) fail('bad_args', `unknown item ${item}`)
+    count = strictPositiveInt(count, 'count')
     const known = s.bot.recipesAll(it.id, null, true)
     if (!known.length) fail('no_recipe', `${item} has no crafting recipe`)
-    const entries = [...s.bot.recipeBook.entries()].filter(([, r]) => r.display?.data?.result?.data?.itemId === it.id)
+    const entries = [...s.bot.recipeBook.entries()].filter(([, r]) =>
+      ['crafting_shaped', 'crafting_shapeless'].includes(r.display?.type) &&
+      r.display?.data?.result?.data?.itemId === it.id
+    )
     const needsTable = !s.bot.recipesAll(it.id, null, null).length
     let table = null
     if (needsTable) {
-      table = nearestBlockOf(s, ['crafting_table'], 32)
+      if (requestedTable !== undefined) {
+        if (!Array.isArray(requestedTable) || requestedTable.length !== 3 || !requestedTable.every(Number.isFinite)) fail('bad_args', 'table must be a numeric block position [x,y,z]')
+        const position = new Vec3(...requestedTable).floored()
+        table = s.bot.blockAt(position)
+        if (!table || table.name !== 'crafting_table') fail('wrong_facility', 'specified crafting table is not present', { table: position.toArray() })
+      } else table = nearestBlockOf(s, ['crafting_table'], 32)
       if (!table) fail('need_crafting_table', `${item} needs a crafting table within 32 blocks`)
       await goNear(s, table.position, 3)
     }

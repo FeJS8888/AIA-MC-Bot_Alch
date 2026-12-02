@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AIA-MC 观察面板</title>
+  <link rel="stylesheet" href="/observer.css">
+  <script src="/observer.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <div class="eyebrow">AIA-MC · LIVE OBSERVER</div>
+        <h1>Bot 观察面板</h1>
+      </div>
+      <div id="connection" class="connection">正在连接</div>
+    </header>
+
+    <section class="hero card">
+      <div class="identity">
+        <div id="player" class="player">Alch</div>
+        <div id="dimension" class="dimension">等待游戏状态</div>
+      </div>
+      <div class="position"><span>位置</span><strong id="position">—</strong></div>
+      <div class="meter-block">
+        <div class="meter-label"><span>生命值</span><strong id="health-label">—</strong></div>
+        <div class="meter"><i id="health"></i></div>
+      </div>
+      <div class="meter-block">
+        <div class="meter-label"><span>饥饿值</span><strong id="food-label">—</strong></div>
+        <div class="meter food"><i id="food"></i></div>
+      </div>
+      <div class="oxygen"><span>氧气</span><strong id="oxygen">—</strong></div>
+    </section>
+
+    <section class="grid">
+      <article class="card task-card">
+        <div class="section-head"><h2>当前工作</h2><span id="action" class="pill">空闲</span></div>
+        <h3 id="task-title">等待任务</h3>
+        <p id="task-goal">Agent 状态将在连接后显示。</p>
+        <div class="task-foot"><span id="execution-status">—</span><span id="automation-share">脚本执行 —</span></div>
+      </article>
+
+      <article class="card gear-card">
+        <div class="section-head"><h2>装备</h2><span id="held" class="pill">空手</span></div>
+        <div id="armor" class="armor"></div>
+      </article>
+
+      <article class="card inventory-card">
+        <div class="section-head"><h2>背包</h2><span id="item-count" class="muted">0 种物品</span></div>
+        <div id="inventory" class="inventory empty">等待背包数据</div>
+      </article>
+
+      <article class="card threat-card">
+        <div class="section-head"><h2>附近敌对生物</h2><span id="hostile-count" class="muted">0</span></div>
+        <div id="hostiles" class="hostiles empty">未发现可见敌对生物</div>
+      </article>
+    </section>
+
+    <footer><span id="updated">等待首次更新</span><span>只读观察 · 每 2 秒刷新</span></footer>
+  </main>
+</body>
+</html>

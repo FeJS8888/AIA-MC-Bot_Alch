@@ -1,4 +1,5 @@
 import { DebugServer } from "./debug-server.js";
+import { ObserverServer, detectRadminHost } from "./observer-server.js";
 import { RuntimeSupervisor } from "./runtime-supervisor.js";
 
 const supervisor = new RuntimeSupervisor();
@@ -17,6 +18,10 @@ const server = new DebugServer({
   onSpace: () => supervisor.call("space", {}, 30000)
 });
 console.log(`[debug-ui] ${await server.start()}`);
+const observerHost = process.env.OBSERVER_HOST || detectRadminHost() || "127.0.0.1";
+const observer = new ObserverServer({ store: supervisor, host: observerHost, port: Number(process.env.OBSERVER_PORT || 4174) });
+try { console.log(`[observer] ${await observer.start()}`); }
+catch (error) { console.error(`[observer] 无法启动只读观察入口 ${observerHost}: ${error.message}`); }
 const session = await supervisor.readSession();
 if (session?.active && session.deadline > Date.now()) {
   supervisor.start().catch(error => console.error("[agent-start]", error.message));
@@ -26,6 +31,7 @@ async function close() {
   if (exiting) return;
   exiting = true;
   await supervisor.stop();
+  await observer.stop();
   await server.stop();
   process.exit(0);
 }
