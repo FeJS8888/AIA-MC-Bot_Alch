@@ -9,6 +9,9 @@ export function normalizeTactics(value = {}) {
   const raw = Array.isArray(value?.responses) ? value.responses : String(value?.responses || "").split(/[\s,，、|/]+/);
   return { urgent: value?.urgent === true, reason: String(value?.reason || ""), responses: [...new Set(raw.filter(r => RESPONSES.has(r)))].slice(0, 3) };
 }
+function supportsTactics(provider) {
+  return provider?.supports?.("createTactics") ?? typeof provider?.createTactics === "function";
+}
 export class TacController {
   constructor({ api, worldModel, executor, eventBus = new EventBus(), intervalMs = 250, cooldownMs = 1500, provider = null, pve = null }) {
     Object.assign(this, { api, worldModel, executor, events: eventBus, intervalMs, cooldownMs, provider });
@@ -52,7 +55,7 @@ export class TacController {
     this.#review(snapshot).catch(error => this.#error(error));
   }
   async #review(snapshot) {
-    if (!this.provider?.createTactics || this.decision || this.engaged || this.stopped) return;
+    if (!supportsTactics(this.provider) || this.decision || this.engaged || this.stopped) return;
     const s = snapshot.status || {};
     const nearby = (snapshot.entities || []).filter(e => ["hostile", "monster"].includes(e.type) && Number(e.dist) <= 12);
     if (!(s.health < 14 || s.submerged || s.on_fire || nearby.length || (s.on_ground === false && !s.in_water))) return;
@@ -112,7 +115,7 @@ export class TacController {
         }
       }
       // Execute baseline survival immediately; the optional model never holds it up.
-      const thinking = !decision && hostile && this.provider?.createTactics
+      const thinking = !decision && hostile && supportsTactics(this.provider)
         ? this.provider.createTactics({ context: summarizeEnvironment(this.worldModel.latest, "tac"), combat: true }).catch(() => null)
         : Promise.resolve(decision);
       await this.survival.respond({ responses, hostile });

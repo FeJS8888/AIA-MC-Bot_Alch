@@ -3,6 +3,7 @@ import { assertCredentials, loadConfig } from "./config.js";
 import { EventBus } from "./core/events.js";
 import { WorldModel } from "./core/world-model.js";
 import { OpenAICompatibleProvider } from "./llm/provider.js";
+import { AIProvider } from "./llm/ai-provider.js";
 import { StrategicEngine } from "./strategy/strategic-engine.js";
 import { NativeBridge } from "./native/bridge.js";
 import { NativeExecutor } from "./native/executor.js";
@@ -41,7 +42,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   } });
   const executor = new NativeExecutor({ bridge, eventBus });
   const llm = new OpenAICompatibleProvider({ ...config.llm, ...config.sessionBudget, onTrace: trace => eventBus.emit("llm-trace", trace) });
-  const provider = strategyProvider || llm;
+  const provider = new AIProvider(strategyProvider || llm, { fallbackProvider: llm, onTrace: trace => eventBus.emit("ai-provider-trace", trace) });
   const memory = new StrategyMemory({ filePath: config.memory?.filePath || "data/strategy-memory.json" });
   const archive = new MemoryArchive({ filePath: config.memoryArchive?.filePath || "data/memory-archive.json", eventBus });
   const progressLedger = new ProgressLedger({ filePath: config.progress?.filePath || "data/progress-state.json" });
@@ -49,7 +50,7 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
   const inventoryBrief = inventory => bridge.inventoryBrief(inventory);
   const strategy = new StrategicEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minReplanMs: config.intervals.strategicMinReplanMs || STRATEGIC_INTERVAL_MS, routeMemory: routes, memory, memoryArchive: archive, inventoryBrief, filePath: config.runtimeState?.filePath || "data/runtime-state.json" });
   const distribution = new NativeDistribution({ provider, eventBus, memory, memoryArchive: archive, inventoryBrief, progressLedger: progressSnapshot, filePath: config.distributionState?.filePath || "data/distribution-state.json", earlyGame: config.earlyGame !== false });
-  const reflection = new ReflectionEngine({ provider: llm, eventBus, sessionBudget: config.sessionBudget, minIntervalMs: config.intervals.reflectionMinMs || 135000, filePath: config.reflection?.filePath || "data/reflection-latest.json" });
+  const reflection = new ReflectionEngine({ provider, eventBus, sessionBudget: config.sessionBudget, minIntervalMs: config.intervals.reflectionMinMs || 135000, filePath: config.reflection?.filePath || "data/reflection-latest.json" });
   const debugStore = new DebugStore({ worldModel, eventBus, memoryArchive: archive, executor, runner: null, progressLedger: progressSnapshot });
   const debugServer = config.debug.enabled ? new DebugServer({ store: debugStore, host: config.debug.host, port: config.debug.port, onHint: ({ text }) => ({ ok: true, hint: distribution.addDebugHint(text) }), onReflection: () => reflection.summarize(input(), { force: true }) }) : null;
   let stopped = false, reflectionTimer, distributionRetryTimer, distributionRetryAttempt = 0, queueEmptyTimer, queueEmptyAttempt = 0, distributionFailureEpoch = 0, hintRevision = 0, distributionDispatch = null, idleEnvironmentKey = null, active = false, nativeTac = null, tacBusy = false, offSnapshot = null, lastStrategicPhase = null;

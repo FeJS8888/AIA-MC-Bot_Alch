@@ -79,7 +79,7 @@ export class OpenAICompatibleProvider {
     this.budget = new SessionBudget({ sessionFile, ledgerFile });
   }
 
-  async complete(layer, system, request, temperature, { timeoutMs = this.timeoutMs, noThink = false } = {}) {
+  async complete(layer, system, request, temperature, { timeoutMs = this.timeoutMs, noThink = false, signal } = {}) {
     if (!this.baseUrl || !this.apiKey || !this.model) {
       const missing = [!this.baseUrl && "模型地址", !this.apiKey && "API Key", !this.model && "模型名称"].filter(Boolean);
       throw Object.assign(new Error(`模型配置不完整：缺少${missing.join("、")}。请在启动控制中补充并点击启动以应用配置`), { code: "llm_not_configured" });
@@ -93,6 +93,9 @@ export class OpenAICompatibleProvider {
       const outputLimit = layer === "tac" ? 512 : layer === "reflection" ? 1400 : layer === "strategic" ? 2200 : 3000;
       const budgetTicket = this.budget.reserve(layer, conversation.messages, outputLimit);
       const controller = new AbortController();
+      const abortFromCaller = () => controller.abort();
+      if (signal?.aborted) abortFromCaller();
+      else signal?.addEventListener("abort", abortFromCaller, { once: true });
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
       const startedAt = Date.now();
       this.onTrace({ type: "llm-request", provider: layer, model: this.model, request, conversation: { retainedTurns: conversation.retainedTurns, compacted: conversation.compacted } });
@@ -114,30 +117,32 @@ export class OpenAICompatibleProvider {
         return result;
       } catch (error) {
         const failure = error?.name === "AbortError" && controller.signal.aborted
-          ? Object.assign(new Error(`${layer} 模型请求超时（${Math.round(timeoutMs / 1000)} 秒），已取消`), { code: "llm_timeout" })
+          ? signal?.aborted
+            ? Object.assign(new Error(`${layer} 模型请求已取消`), { code: "llm_cancelled" })
+            : Object.assign(new Error(`${layer} 模型请求超时（${Math.round(timeoutMs / 1000)} 秒），已取消`), { code: "llm_timeout" })
           : error;
         this.onTrace({ type: "llm-error", provider: layer, error: { message: failure.message, code: failure.code }, durationMs: Date.now() - startedAt });
         throw failure;
-      } finally { clearTimeout(timeout); }
+      } finally { clearTimeout(timeout); signal?.removeEventListener("abort", abortFromCaller); }
     });
     this.inFlight.set(layer, pending);
     try { return await pending; }
     finally { if (this.inFlight.get(layer) === pending) this.inFlight.delete(layer); }
   }
 
-  createPlan({ context, activePlan }) {
-    return this.complete(this.providerName, SYSTEM_PROMPT, { layer: "distribution", layer_context: context, activePlan }, 0.2);
+  createPlan({ context, activePlan, signal }) {
+    return this.complete(this.providerName, SYSTEM_PROMPT, { layer: "distribution", layer_context: context, activePlan }, 0.2, { signal });
   }
-  createAutomationPlan({ context, activePlan, noThink = false }) {
-    return this.complete("distribution", QWEN_DISPATCH_REFERENCE, { layer: "distribution", layer_context: context, activePlan }, 0.1, { timeoutMs: 120000, noThink });
+  createAutomationPlan({ context, activePlan, noThink = false, signal }) {
+    return this.complete("distribution", QWEN_DISPATCH_REFERENCE, { layer: "distribution", layer_context: context, activePlan }, 0.1, { timeoutMs: 120000, noThink, signal });
   }
-  createStrategy({ context, activePlan, distribution = null }) {
-    return this.complete("strategic", STRATEGIC_SYSTEM_PROMPT, { layer: "strategic", layer_context: context, activeStrategicPlan: activePlan, distribution }, 0.15);
+  createStrategy({ context, activePlan, distribution = null, signal }) {
+    return this.complete("strategic", STRATEGIC_SYSTEM_PROMPT, { layer: "strategic", layer_context: context, activeStrategicPlan: activePlan, distribution }, 0.15, { signal });
   }
-  createTactics({ context, combat = false }) {
-    return this.complete("tac", `你是Minecraft快速Tac保活辅助，只返回JSON：{"urgent":false,"reason":"简短危险判断","responses":["shield|flee|shelter|eat|attack"]}。传统程序已触发emergency时会先执行短促攻击脚本，你负责后续逃跑、举盾、避险和恢复策略；combat=false时检查传统阈值没发现的组合危险（血量/氧气变化、敌对接近、无退路、环境）。没有实际风险时urgent=false。最多选3种响应；低血优先格挡撤离到验证过的位置，安全且有食物时才建议shelter/eat；不追远怪、不提供任意API参数。只根据观察判断，不输出隐藏推理。`, { context, combat }, 0.1, { timeoutMs: 3000 });
+  createTactics({ context, combat = false, signal }) {
+    return this.complete("tac", `你是Minecraft快速Tac保活辅助，只返回JSON：{"urgent":false,"reason":"简短危险判断","responses":["shield|flee|shelter|eat|attack"]}。传统程序已触发emergency时会先执行短促攻击脚本，你负责后续逃跑、举盾、避险和恢复策略；combat=false时检查传统阈值没发现的组合危险（血量/氧气变化、敌对接近、无退路、环境）。没有实际风险时urgent=false。最多选3种响应；低血优先格挡撤离到验证过的位置，安全且有食物时才建议shelter/eat；不追远怪、不提供任意API参数。只根据观察判断，不输出隐藏推理。`, { context, combat }, 0.1, { timeoutMs: 3000, signal });
   }
-  createReflection({ events = [], hints = [], currentPlan = null, strategicPlan = null, memoryArchive = null, environment = null }) {
+  createReflection({ events = [], hints = [], currentPlan = null, strategicPlan = null, memoryArchive = null, environment = null, signal }) {
     const system = `你是 Minecraft Agent 的 Reflection 层。请用中文总结经验教训，返回合法 JSON，格式为 {"document":"Markdown 文档","lessons":["经验"],"nextHints":["提示"]}。
 只根据给定事件、observed实测状态和已有记忆判断成功与失败。observed里的库存和装备是最近实测证据，即使长脚本尚未返回，也可据此确认已经取得的资源；反之动作成功不能证明库存增加。不能把 API 格式错误、目标尚未到达或背包未变化说成成功。空间判断应区分脚部坐标、支撑、头部和额外净空；不得从方块数量推断可行走通路。发现相同错误重复时明确建议停止该参数并重新观察。保留仍然有效的经验，不重复粘贴全部历史，不输出隐藏推理。`;
     const compact = events.slice(-80).map(item => ({ at: item.at, type: item.type, layer: item.layer, label: item.label, detail: item.detail, action: item.action, error: item.error, durationMs: item.durationMs }));
@@ -145,7 +150,7 @@ export class OpenAICompatibleProvider {
     for (const item of environment?.inventory?.items || []) stock[item.name] = (stock[item.name] || 0) + (Number(item.count) || 0);
     const status = environment?.status || {};
     const observed = environment ? { at: environment.observedAt, position: status.pos, health: status.health, food: status.food, alive: status.alive, busy: status.busy, stock, held: status.held || environment.inventory?.held, armor: environment.inventory?.armor, offhand: environment.inventory?.offhand, emptySlots: environment.inventory?.empty_slots } : null;
-    return this.complete("reflection", system, { layer: "reflection", observed, events: compact, hints: hints.slice(-30), currentPlan, strategicPlan, memories: memoryArchive?.entries?.slice(0, 16).map(entry => ({ kind: entry.kind, summary: entry.summary })) || [] }, 0.1);
+    return this.complete("reflection", system, { layer: "reflection", observed, events: compact, hints: hints.slice(-30), currentPlan, strategicPlan, memories: memoryArchive?.entries?.slice(0, 16).map(entry => ({ kind: entry.kind, summary: entry.summary })) || [] }, 0.1, { signal });
   }
 }
 

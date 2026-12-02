@@ -82,7 +82,7 @@ export class StrategicEngine {
   }
 
   async replan(snapshot, { force = false, distribution = null } = {}) {
-    if (!this.provider?.createStrategy) {
+    if (!(this.provider?.supports?.("createStrategy") ?? typeof this.provider?.createStrategy === "function")) {
       if (!this.currentPlan) {
         this.currentPlan = normalizeStrategicPlan({ mission: "先确保生存，再逐步收集资源并建立可复用路线", objectives: [{ id: "survive", title: "维持生存", goal: "保持生命、食物和安全位置", priority: 100 }] });
         await this.save();
