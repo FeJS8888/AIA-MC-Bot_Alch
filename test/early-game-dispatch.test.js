@@ -15,7 +15,8 @@ function snapshot(stock = {}, status = {}, covered = false) {
 test("the local opening progresses from empty inventory to an iron pickaxe", () => {
   const stages = [
     [{}, "chop_tree"],
-    [{ oak_log: 3 }, "wooden_pickaxe"],
+    [{ oak_log: 3 }, "chop_tree"],
+    [{ oak_log: 12 }, "wooden_pickaxe"],
     [{ wooden_pickaxe: 1, stick: 2 }, "mine_vein"],
     [{ wooden_pickaxe: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, "stone_pickaxe"],
     [{ stone_pickaxe: 1 }, "mine_vein"],
@@ -31,8 +32,8 @@ test("the local opening progresses from empty inventory to an iron pickaxe", () 
   assert.equal(selectEarlyGameWork(snapshot({ iron_pickaxe: 1 })), null);
 });
 
-test("opening craft dispatches recipe products in DAG dependency order", () => {
-  const task = selectEarlyGameWork(snapshot({ oak_log: 3 }));
+test("opening craft dispatches recipe products in DAG dependency order after gathering twelve logs", () => {
+  const task = selectEarlyGameWork(snapshot({ oak_log: 12 }));
   assert.equal(task.actions.length, 1);
   assert.deepEqual(task.actions[0], {
     type: "workshop",
@@ -48,7 +49,7 @@ test("opening craft dispatches recipe products in DAG dependency order", () => {
 });
 
 test("a nearby crafting table is treated as an available DAG station", () => {
-  const observed = snapshot({ oak_log: 2 });
+  const observed = snapshot({ oak_log: 12 });
   observed.facilities = { blocks: [{ name: "crafting_table", dist: 3, pos: [2, 80, 0] }] };
   const task = selectEarlyGameWork(observed);
   assert.equal(task.actions[0].type, "workshop");
@@ -56,10 +57,33 @@ test("a nearby crafting table is treated as an available DAG station", () => {
   assert.equal(task.actions[0].params.items.some(item => item.item === "crafting_table"), false);
 });
 
-test("raw log collection remains active only for the DAG's measured deficit", () => {
+test("opening log collection targets twelve even when the crafting DAG needs fewer", () => {
   const task = selectEarlyGameWork(snapshot({ oak_log: 2 }));
   assert.equal(task.actions[0].type, "chop_tree");
-  assert.equal(task.actions[0].params.targetCount, 3);
+  assert.equal(task.actions[0].params.targetCount, 12);
+});
+
+test("the opening gathers twelve logs before crafting wooden tools", () => {
+  for (const stock of [{}, { oak_log: 3 }, { oak_log: 11 }]) {
+    const task = selectEarlyGameWork(snapshot(stock));
+    assert.equal(task.actions[0].type, "chop_tree");
+    assert.equal(task.actions[0].params.targetCount, 12);
+  }
+  assert.equal(selectEarlyGameWork(snapshot({ oak_log: 12 })).actions[0].type, "workshop");
+});
+
+test("the local opening returns to tree-gathering height before requesting logs underground", () => {
+  const task = selectEarlyGameWork(snapshot({}, { pos: [0.5, 8, 0.5] }));
+  assert.equal(task.actions[0].type, "staircase_up");
+  assert.equal(task.actions[0].params.steps, 56);
+  assert.equal(task.actions.at(-1).type, "staircase_up");
+  assert.equal(selectEarlyGameWork(snapshot({}, { pos: [0.5, 64, 0.5] })).actions[0].type, "chop_tree");
+
+  const covered = snapshot({}, { pos: [0.5, 64, 0.5] });
+  covered.spatial = { ownColumn: [{ name: "stone" }, { name: "stone" }, { name: "stone" }, { name: "stone" }, { name: "stone" }] };
+  assert.deepEqual(selectEarlyGameWork(covered).actions, [
+    { type: "staircase_up", params: { direction: "x", steps: 8 } }
+  ]);
 });
 
 test("night above Y=40 uses actual overhead cover before requesting descent", () => {
@@ -81,6 +105,11 @@ test("a nighttime opening crafts the next pickaxe as soon as its materials are r
   const wooden = selectEarlyGameWork(snapshot({}, night)).actions[0];
   assert.equal(wooden.type, "chop_tree");
   assert.equal(wooden.params.exploreSteps, 0);
+
+  const partial = selectEarlyGameWork(snapshot({ oak_log: 3 }, night)).actions[0];
+  assert.equal(partial.type, "chop_tree");
+  assert.equal(partial.params.targetCount, 12);
+  assert.equal(partial.params.exploreSteps, 0);
 
   const stone = selectEarlyGameWork(snapshot({ wooden_pickaxe: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, night)).actions[0];
   assert.equal(stone.type, "workshop");

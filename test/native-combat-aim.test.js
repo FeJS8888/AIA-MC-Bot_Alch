@@ -43,12 +43,12 @@ function world({name='spider',height=.9,width=1.4,killAfter=1,latency=0,moveOnJu
   }};
   return {api,controls,postures,samples,get hits(){return hits;},get attempts(){return attempts;}};
 }
-for(const [label,options] of [['spider at jump height',{}],['cave spider',{name:'cave_spider',height:.5,width:.7}],['moving spider',{moveOnJump:.4}],['150 ms transport',{latency:150}],['300 ms transport',{latency:300}],['ordinary zombie',{name:'zombie',height:1.95,width:.6}]])test('jump swing aims at current body and selects target: '+label,async()=>{
+for(const [label,options] of [['spider at current height',{}],['cave spider',{name:'cave_spider',height:.5,width:.7}],['moving spider',{moveOnJump:.4}],['150 ms transport',{latency:150}],['300 ms transport',{latency:300}],['ordinary zombie',{name:'zombie',height:1.95,width:.6}]])test('direct swing aims at current body and selects target: '+label,async()=>{
   const w=world(options);await scenario(w.api,async b=>{
     const out=await b.run('jump_attack',{entity_id:7}).promise;
     assert.equal(w.hits,1);assert.equal(out.result.targetPackets,1);assert.equal(out.result.stopReason,'target_left_view');
     assert.equal(out.result.damageConfirmed,0);assert.equal(out.result.killed,undefined);
-    assert.ok(w.controls.some(c=>c.jump));const hit=w.controls.find(c=>c.hit);assert.ok(Number.isFinite(hit.pitch)&&Number.isFinite(hit.yaw));
+    assert.equal(w.controls.some(c=>c.jump),false);const hit=w.controls.find(c=>c.hit);assert.ok(Number.isFinite(hit.pitch)&&Number.isFinite(hit.yaw));
     assert.ok(w.samples.every(x=>!x.shield));assert.ok(w.controls.every(c=>Array.isArray(c.stop_on)&&!c.stop_on.length));
     assert.equal(out.state.combat.lastStrike.targetPacket,true);assert.deepEqual(w.postures.at(-1),{});
   });
@@ -59,8 +59,8 @@ test('missing health does not stop a three-hit target as two unconfirmed misses'
 test('reported health decreases count as damage separately from attack packets',async()=>{
   const w=world({killAfter:3,health:true});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(out.result.targetPackets,3);assert.equal(out.result.damageConfirmed,2);});
 });
-test('a disappearing target ends combat without stale entity look errors',async()=>{
-  const w=world({vanishOnJump:true});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(out.result.stopReason,'target_left_view');assert.equal(w.attempts,0);});
+test('combat attacks immediately without relying on a jump to reveal the target',async()=>{
+  const w=world({vanishOnJump:true});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(out.result.stopReason,'target_left_view');assert.equal(w.attempts,1);});
 });
 test('a real wall prevents swinging through the wall and records unchanged geometry',async()=>{
   const w=world({wall:true});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(out.result.stopReason,'sight_blocked');assert.equal(w.attempts,0);assert.ok(out.state.combat.last.targetPos);});
@@ -90,6 +90,6 @@ test('native Tac chases ranged targets and lets a surrounding pack preempt comba
     assert.ok(retreat.priority>chase.priority);
   });
 });
-test('unchanged wall geometry cannot repeatedly interrupt work, movement rearms Tac',async()=>{
-  await scenario({},async b=>{const snap={status:{alive:true,ready:true,health:20,pos:[.5,64,.5]},entities:[{id:7,name:'spider',type:'hostile',pos:[2.5,64,.5],dist:2}],nativeCombat:{last:{entityId:7,stopReason:'sight_blocked',botPos:[.5,64,.5],targetPos:[2.5,64,.5]}}};assert.equal((await monitor(b,snap)).urgent,false);snap.entities[0].pos=[2.5,64,1.5];assert.equal((await monitor(b,snap)).kind,'combat');});
+test('unchanged wall geometry hands Tac to protection, movement rearms ordinary combat',async()=>{
+  await scenario({},async b=>{const snap={status:{alive:true,ready:true,health:20,pos:[.5,64,.5]},entities:[{id:7,name:'spider',type:'hostile',pos:[2.5,64,.5],dist:2}],nativeCombat:{last:{entityId:7,stopReason:'sight_blocked',botPos:[.5,64,.5],targetPos:[2.5,64,.5]}}};assert.equal((await monitor(b,snap)).kind,'blocked_threat');snap.entities[0].pos=[2.5,64,1.5];assert.equal((await monitor(b,snap)).kind,'combat');});
 });

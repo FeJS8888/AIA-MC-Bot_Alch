@@ -92,7 +92,7 @@ test("an emergency starts the attack script before shielding or model advice", a
   tac.stop();
 });
 
-test("Tac can detect unclassified risk without polling a model in a stable safe scene", async () => {
+test("Tac makes no model requests in safe or low-health scenes", async () => {
   assert.deepEqual(normalizeTactics({ urgent: "false", responses: "flee shelter unknown" }), { urgent: false, reason: "", responses: ["flee", "shelter"] });
   let calls = 0;
   const worldModel = { latest: { status: { alive: true, ready: true, health: 20, pos: [0, 64, 0], on_ground: true }, entities: [] }, events: new EventBus() };
@@ -100,7 +100,7 @@ test("Tac can detect unclassified risk without polling a model in a stable safe 
   await tac.tick(); assert.equal(calls, 0);
   worldModel.latest.status.health = 11;
   await tac.tick(); await Promise.resolve();
-  assert.equal(calls, 1);
-  await tac.tick(); assert.equal(calls, 1);
+  assert.equal(calls, 0);
+  await tac.tick(); assert.equal(calls, 0);
   tac.stop();
 });

@@ -11,7 +11,7 @@ const STRATEGIC_SYSTEM_PROMPT = `你是 Minecraft 生存智能体的 Strategic �
 Strategy 只在开局和阶段变化时生成，不设固定周期轮询。工作期间由自动化脚本持续推进，Strategy 不输出逐块动作；已进入更高工具等级即视为低等级工具需求满足。
 ${OPTIONAL_ENCHANTING_STRATEGY_RULE}
 最新用户目标与debugHints优先于早期路线；已完成钻石装备时直接推进附魔，不重复早期阶段。
-主要依据 layer_context.earlySurvivalFlow 的顺序阶段，并参考 layer_context.primaryTacticalReference（用户提供的战术表）：8木头→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→安全斜向下→临时火柴盒基地并放工作台、合成熔炉和箱子→Y=40附近水平鱼骨采煤→Y=10附近水平鱼骨采铁→铁镐与盾牌→铁剑和其余铁甲。先用实际背包、装备、坐标和工作区判断当前阶段，已完成部分不得重做；材料不足时先安排对应采集/合成，不能跳过本地预检。羊毛是尽力目标，不应为此陷入危险或无限搜寻。Y=40/Y=10 是用户指定的路线目标，不保证矿物生成；煤按燃料需要、铁按装备需求收集。安全、食物、白天/夜间风险可调整执行时机，但不要擅自改变阶段依赖。只在开局或阶段变化时更新战略，脚本执行期间并行思考长期目标，避免输出逐块采掘或局部反复移动指令。
+主要依据 layer_context.earlySurvivalFlow 的顺序阶段，并参考 layer_context.primaryTacticalReference（用户提供的战术表）：先采集12～16个原木→工作台落地→木棍/木镐→6石头→石斧/石镐→累计32原木、4块肉并尽量收羊毛→安全斜向下→临时火柴盒基地并放工作台、合成熔炉和箱子→Y=40附近水平鱼骨采煤→Y=10附近水平鱼骨采铁→铁镐与盾牌→铁剑和其余铁甲。先用实际背包、装备、坐标和工作区判断当前阶段，已完成部分不得重做；材料不足时先安排对应采集/合成，不能跳过本地预检。羊毛是尽力目标，不应为此陷入危险或无限搜寻。Y=40/Y=10 是用户指定的路线目标，不保证矿物生成；煤按燃料需要、铁按装备需求收集。安全、食物、白天/夜间风险可调整执行时机，但不要擅自改变阶段依赖。只在开局或阶段变化时更新战略，脚本执行期间并行思考长期目标，避免输出逐块采掘或局部反复移动指令。
 用户任务在 layer_context.mission 中；若有该任务，只规划完成清单和安全路线，不提前进入下界。局部空间信息在 layer_context.spatial，用它判断路线风险，不能将某类方块数量误当地图。
 背包中拥有更高级工具时，低级工具要求视为已满足，不要回头制作或采集低级工具。
 Strategy 仅由开局和阶段变化触发。记忆中的旧报错只描述当时的局部失败，不构成永久禁用 fishbone_mine、route_navigate 或 staircase 的理由。工具已修复、坐标或环境变化后，根据当前实测结果使用长自动化脚本，不要退化为每次1到3格的模型调度；普通中距移动约8到10格。
@@ -22,6 +22,7 @@ const CONTINUITY_RULE = "任务连续性：layer_context.taskContinuity.mode 为
 const OPTIONAL_ENCHANTING_RULE = "附魔是可选分支：优先复用 layer_context.visibleBlocks.facilities 中已观测的附魔台和书架；长时间材料不足或设施不可达时保留已完成部分并结束，书架和剩余附魔可以放弃，不得阻塞资源采集、采矿或生存主线。";
 
 const SYSTEM_PROMPT = `你是 Minecraft 生存智能体的短期 Distribution 层。只返回合法 JSON，不要输出 Markdown。
+每次规划或修复前，必须先检查本轮 layer_context.inventory 中的本地实际库存（含工具、装备与耐久）、earlySurvivalFlow/mission 等目标进度、execution、taskContinuity、queuedTasks 和 recentActionFailure，再决定是否需要调用动作。以本轮实测库存和进度为准，不能沿用旧计划、历史记忆或失败任务中的过时目标；目标已满足或已拥有足够等级的工具时，不得再次制作、采集或装备。动作失败后先判断失败条件是否仍存在、库存是否已经变化或目标是否已完成；仅在明确有剩余缺口且修复动作能改变条件时才重试，否则跳过已满足目标并规划当前尚缺的工作。不要为了验证已有物品而重复调用动作。
 ${NAVIGATION_RECOVERY_RULE}
 ${COMBAT_DISTANCE_RULE}
 ${OPTIONAL_ENCHANTING_RULE}
@@ -191,10 +192,10 @@ export class HeuristicStrategyProvider {
       if (food) return { rationale: "生命值偏低，先补充食物恢复生命，再继续探索。", priorities: ["生存"], tasks: [{ id: "eat", title: "恢复生命", goal: "补充饥饿值并恢复生命", maxAttempts: 2, actions: [{ type: "use_item", params: { item: food, timeout: 10000 } }] }], delegation: [] };
     }
     return {
-      rationale: "当前没有明显紧急危险；集中开采附近可见木头，一次任务批量收集多个方块。",
+      rationale: "当前没有明显紧急危险；先把背包原木补到12个，再进入木工具阶段。",
       priorities: ["生存", "资源收集"],
-      tasks: [{ id: "gather-visible-wood", title: "批量收集附近木头", goal: "获得多块原木", maxAttempts: 2, actions: [
-        { type: "dig_many", params: { types: ["oak_log", "birch_log", "spruce_log"], radius: 24, limit: 4 } }
+      tasks: [{ id: "gather-visible-wood", title: "采集开局原木", goal: "背包达到12个原木", maxAttempts: 2, actions: [
+        { type: "chop_tree", params: { targetCount: 12, radius: 24, exploreSteps: 4 } }
       ] }],
       delegation: []
     };

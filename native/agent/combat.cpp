@@ -27,9 +27,9 @@ J assess(const J& snap){
   if(!s.value("ready",false))return {{"urgent",false},{"reason","等待就绪"}};
   auto pressure=snap.value("tacticalHistory",J::object());int hits=pressure.value("recentHits",0);double wear=pressure.value("armorWear",0.0);bool armorLost=pressure.value("armorLost",false);
   for(auto event:snap.value("events",J::array()))if(event.value("type",std::string())=="hurt")hits=std::max(hits,1);
-  J enemy;int close=0,near=0;bool creeper=false,ranged=false;double closest=999;
+  J enemy;int close=0,near=0;bool creeper=false,ranged=false,blockedThreat=false;double closest=999;
   for(auto e:snap.value("entities",J::array()))if(hostile(s,e)&&entityDistance(s,e)<=16){
-    double d=entityDistance(s,e);if(sameBlockedGeometry(snap,s,e)&&hits==0&&wear==0)continue;
+    double d=entityDistance(s,e);if(sameBlockedGeometry(snap,s,e)&&hits==0&&wear==0)blockedThreat=true;
     if(d<closest){closest=d;enemy=e;}if(d<=4.5)close++;if(d<=7)near++;
     if(name(e)=="creeper"&&d<=4.5)creeper=true;
     if(std::set<std::string>{"skeleton","stray","bogged","pillager","witch","blaze","ghast"}.count(name(e))&&d<=14)ranged=true;
@@ -49,7 +49,7 @@ J assess(const J& snap){
   else if(s.value("on_fire",false)){kind="fire";priority=90;}
   else if(s.contains("velocity")&&s["velocity"].is_array()&&s["velocity"][1].get<double>()<-10&&!s.value("on_ground",false)){kind="fall";priority=90;}
   else if(s.value("in_water",false)){kind="water_exit";priority=85;}
-  else if((s.value("health",20.0)<10||s.value("health",20.0)<reference*.4)
+  else if(s.value("health",20.0)<=5
       &&(closest<10||ranged||!healingDeferred(s,snap.value("nativeCombat",J::object())))){kind="low_health";priority=80;}
   else if(creeper){kind="creeper";priority=78;}
   else if(close>=2||near>=3){kind="surrounded";priority=82;}
@@ -57,6 +57,7 @@ J assess(const J& snap){
   else if(!enemy.is_null()&&fragile){kind="armor_risk";priority=68;}
   else if(ranged&&hits>0){kind="ranged_pressure";priority=65;}
   else if(!enemy.is_null()&&snap.value("nativeCombat",J::object()).value("last",J::object()).value("stopReason",std::string())=="aim_missed"&&snap["nativeCombat"]["last"].value("entityId",-1)==enemy.value("id",-2)){kind="ineffective_combat";priority=65;}
+  else if(blockedThreat){kind="blocked_threat";priority=77;}
   else if(!enemy.is_null()&&threat(s,enemy)){kind="combat";priority=76;}
   J params={{"kind",kind},{"pressure",{{"recentHits",hits},{"armorWear",wear},{"armorLost",armorLost},{"nearbyHostiles",near},{"closeHostiles",close},{"peakHealth",reference}}}};if(!enemy.is_null())params["entity_id"]=enemy["id"];
   return {{"urgent",!kind.empty()},{"safe",kind.empty()&&s.value("on_ground",false)},{"kind",kind},{"priority",priority},{"params",params}};
@@ -87,7 +88,7 @@ J Engine::combat(const J& p){
     auto current=readTarget(true);peakHealth=std::max(peakHealth,s.value("health",20.0));auto risk=assess({{"status",s},{"inventory",inventory()},{"entities",observedEnemies},{"nativeCombat",state.value("combat",J::object())},{"tacticalHistory",{{"peakHealth",peakHealth}}}});
     if(risk.value("urgent",false)&&risk.value("kind",std::string())!="combat"){auto params=risk["params"];params["combatAttempted"]=true;progress("combat_protection_handoff",{{"kind",risk["kind"]},{"pressure",params["pressure"]}});return survive(params);}
     if(current.is_null())return finish(hits?"target_left_view":"no_direct_threat");enemy=current;
-    if(s.value("health",20.0)<7)return survive({{"kind","low_health"},{"combatAttempted",true}});
+    if(s.value("health",20.0)<=5)return survive({{"kind","low_health"},{"combatAttempted",true}});
     if(!s.value("on_ground",false)){if(shield)api("posture",{{"shield",true}});std::this_thread::sleep_for(std::chrono::milliseconds(10));continue;}
     const bool repositioned=closeGap();
     const double approachDistance=std::hypot(enemy["pos"][0].get<double>()-s["pos"][0].get<double>(),enemy["pos"][2].get<double>()-s["pos"][2].get<double>());
@@ -101,9 +102,8 @@ J Engine::combat(const J& p){
     setBlocking(true);
     if(lastSwing&&clockms()-lastSwing<cooldown)std::this_thread::sleep_for(std::chrono::milliseconds(cooldown-(clockms()-lastSwing)));
     setBlocking(false);
-    api("control",{{"jump",true},{"ms",100},{"stop_on",J::array()}});
-    // Both the player eye and a moving target changed during the jump. The
-    // final angles travel WITH the hit request: no separate stale /look call.
+    // Aim from the latest scan and attack in the same request, without
+    // waiting for a jump arc or delegating combat timing to a model.
     current=readTarget(false);if(current.is_null())return finish("target_left_view");enemy=current;s=status(false);
     if(s.value("in_water",false)||s.value("in_lava",false))return survive({{"combatAttempted",true}});
     auto aim=aimAtBody(s,enemy);auto shot=api("control",{{"hit",true},{"yaw",aim["yaw"]},{"pitch",aim["pitch"]},{"ms",50},{"stop_on",J::array()}});lastSwing=clockms();hits++;

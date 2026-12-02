@@ -1,5 +1,5 @@
 export const EARLY_SURVIVAL_FLOW = [
-  { id: "starter-wood", title: "起步木料", target: "挖 8 个木头" },
+  { id: "starter-wood", title: "起步木料", target: "先采集 12～16 个原木，再制作木工具" },
   { id: "wooden-tools", title: "工作台与木工具", target: "工作台落地后制作木棍、木镐" },
   { id: "stone-tools", title: "石制工具", target: "挖 6 个石头，制作石斧和石镐" },
   { id: "supplies", title: "原木与食物", target: "背包达到 32 个原木；用石斧取得 4 块肉，羊毛尽量收集" },
@@ -68,7 +68,7 @@ export function estimateEarlySurvivalProgress({ environment = {}, nativeState = 
   const enchanted = kind => [...(environment.inventory?.items || []), ...Object.values(environment.inventory?.armor || {})].some(item => item && /^(diamond|netherite)_/.test(item.name || "") && item.name.endsWith("_" + kind) && Array.isArray(item.enchantments) && item.enchantments.length > 0);
   const portalBuilt = Boolean(nativeState?.portal?.verified);
   let done = [
-    logs >= 8 || table || woodenPick,
+    logs >= 12 || woodenPick,
     woodenPick,
     stonePick && stoneAxe,
     logs >= 32 && meat >= 4,

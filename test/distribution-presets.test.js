@@ -7,6 +7,7 @@ import { NativeExecutor } from "../src/native/executor.js";
 const fishbone = { type: "fishbone_mine", params: { laneId: "recorded-4", stopWhen: ["lane_complete", "danger", "no_tool"] } };
 const finish = { type: "mark_anchor", params: { name: "lane-end" } };
 const ascent = { type: "staircase_up", params: { direction: "x", steps: 3 } };
+const chop = { type: "chop_tree", params: { targetCount: 8, radius: 24, exploreSteps: 4 } };
 const material = (name, count, slot) => ({ name, count, slot });
 const ironStock = [material("iron_ingot", 3), material("stick", 2), material("crafting_table", 1)];
 const stockWithPick = [material("iron_pickaxe", 1)];
@@ -92,6 +93,28 @@ test("a broken pickaxe produces one ordered recipe and the unmodified original m
     { type: "craft", params: { item: "iron_pickaxe", count: 1 } }, fishbone, finish
   ]);
   assert.equal(f.modelCalls, 0);
+});
+
+test("underground tree failure climbs to the surface, retries wood collection, and preserves task dependencies", async () => {
+  const f = fixture();
+  f.fail("resource_unavailable", chop, [chop, fishbone, finish], true);
+  f.distribution.modelBlocked = { code: "llm_budget_exhausted" };
+  const plan = await f.distribution.replan(snapshot(stockWithPick));
+  assert.equal(plan.preset, "surface-wood-recovery");
+  assert.deepEqual(plan.tasks[0].actions, [
+    { type: "staircase_up", params: { direction: "x", steps: 64 } },
+    { type: "staircase_up", params: { direction: "x", steps: 55 } },
+    chop, fishbone, finish
+  ]);
+  assert.equal(f.modelCalls, 0);
+});
+
+test("tree failures at a surface position do not trigger an ascent loop", async () => {
+  const f = fixture();
+  f.fail("resource_unavailable", chop, [chop, fishbone, finish], true);
+  const plan = await f.distribution.replan(snapshot(stockWithPick, { status: { pos: [0.5, 64, 0.5] } }), { repair: true });
+  assert.equal(plan.preset, undefined);
+  assert.equal(f.modelCalls, 1);
 });
 
 test("unknown, insufficient, duplicated, or inaccessible ingredients cannot trigger the replacement recipe", async () => {

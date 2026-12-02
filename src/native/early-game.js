@@ -1,4 +1,5 @@
 import { analyzeCraftingPlan } from "../action/crafting-tree.js";
+import { needsSurfaceForWood, surfaceAscentActions } from "./surface-access.js";
 
 const PICKAXES = ["wooden", "stone", "iron", "diamond", "netherite"];
 const DIRECTIONS = ["x", "-x", "z", "-z"];
@@ -107,6 +108,15 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     return failedActions.has(JSON.stringify(action)) ? null : action;
   };
   const woodGatherTask = (exploreSteps = 4) => woodGatherTaskFor(woodPlan, exploreSteps);
+  const woodTask = (title, action) => {
+    if (!action) return null;
+    if (needsSurfaceForWood(snapshot)) {
+      const ascent = surfaceAscentActions(snapshot, candidate => failedActions.has(JSON.stringify(candidate)));
+      if (ascent.length) return { title: "先返回地表，再补充配方所需木料", actions: ascent };
+      return null;
+    }
+    return failedActions.has(JSON.stringify(action)) ? null : { title, actions: [action] };
+  };
   const failedWorkshop = plan => workshopCraft(plan).some(action => failedActions.has(JSON.stringify(action)));
 
   if (tier >= 2) {
@@ -130,7 +140,7 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
       const plan = analyzeCraftingPlan(item, 1, planningInventory);
       if (plan.ok && !failedWorkshop(plan)) return { title: `按配方 DAG 顺序合成${item === "iron_pickaxe" ? "铁镐" : "石镐"}`, actions: workshopCraft(plan) };
     }
-    if (woodPlan.ok) {
+    if (woodPlan.ok && logs >= 12) {
       const actions = workshopCraft(woodPlan);
       if (!failedWorkshop(woodPlan)) return { title: "按配方 DAG 顺序合成木镐", actions };
     }
@@ -140,20 +150,20 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成石镐", actions: workshopCraft(plan) };
     if (!plan.ok && failedWorkshop(plan)) return null;
     const action = woodGatherTaskFor(plan);
-    if (action) return { title: "取得石镐 DAG 所需的木料", actions: [action] };
+    if (action) return woodTask("取得石镐 DAG 所需的木料", action);
   }
   if (tier === 1 && stockIron >= 3 && (count("stick") >= 2 || wood >= 2)) {
     const plan = analyzeCraftingPlan("iron_pickaxe", 1, planningInventory);
     if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成铁镐", actions: workshopCraft(plan) };
     if (!plan.ok && failedWorkshop(plan)) return null;
     const action = woodGatherTaskFor(plan);
-    if (action) return { title: "取得铁镐 DAG 所需的木料", actions: [action] };
+    if (action) return woodTask("取得铁镐 DAG 所需的木料", action);
   }
   const hostileDistance = Number(status.nearest_hostile?.dist ?? Infinity);
   if (tier === -1 && openAtNight && status.health >= 16 && hostileDistance > 8) {
-    const action = woodGatherTask(0);
+    const action = topUpWood(12, 0);
     const task = action ? { title: "夜间按 DAG 缺口补开局木料", actions: [action] } : null;
-    if (task) return task;
+    if (task && !failedActions.has(JSON.stringify(action))) return woodTask(task.title, action);
   }
   if (openAtNight || (!covered && Number(status.health) < 10 && y >= 45)) {
     const task = tier >= 0 ? choose("进入遮蔽处", ...stairs("staircase_down", 4)) : null;
@@ -168,9 +178,12 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
         target: [Math.floor(status.pos[0]) + column.dx, Math.floor(y) + 1, Math.floor(status.pos[2]) + column.dz],
         construct: false
       } }));
-    const action = woodGatherTask();
-    if (action) return { title: "取得 DAG 所需的第一批木料", actions: [action] };
-    return choose("取得第一批木料", ...climbs);
+    const action = logs < 12 ? topUpWood(12) : woodGatherTask();
+    if (action) {
+      const task = woodTask("取得开局 12 个原木", action);
+      if (task) return task;
+    }
+    return needsSurfaceForWood(snapshot) ? null : choose("取得第一批木料", ...climbs);
   }
   if (tier === 0) {
     if (stone < 3) return choose("取得石镐石料", mine(["stone", "deepslate"], 3, 2), ...stairs("staircase_down", 3));
@@ -178,7 +191,7 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成石镐", actions: workshopCraft(plan) };
     if (failedWorkshop(plan)) return null;
     const action = woodGatherTaskFor(plan);
-    if (action) return { title: "补齐石镐 DAG 木料", actions: [action] };
+    if (action) return woodTask("补齐石镐 DAG 木料", action);
     return null;
   }
   if (stockIron >= 3) {
@@ -186,7 +199,7 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
     if (plan.ok && !failedWorkshop(plan)) return { title: "按配方 DAG 顺序合成铁镐", actions: workshopCraft(plan) };
     if (failedWorkshop(plan)) return null;
     const action = woodGatherTaskFor(plan);
-    return action ? { title: "补齐铁镐 DAG 木料", actions: [action] } : null;
+    return woodTask("补齐铁镐 DAG 木料", action);
   }
   const needed = 3 - stockIron;
   const furnaceNearby = (snapshot.facilities?.blocks || []).some(block => block.name === "furnace" && block.dist <= 8);

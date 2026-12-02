@@ -39,8 +39,9 @@ test('damage history remembers confirmed hostile daytime spiders',async()=>{
 test('identical hurt events are not counted as repeated attacks',async()=>{
   const s=snapshot();s.events=[{seq:9,type:'hurt',source_entity:{id:1}}];const ds=await decisions([s,s,s,s]);assert.ok(ds.every(d=>d.kind==='combat'));assert.equal(ds.at(-1).params.pressure.recentHits,1);
 });
-test('large health loss is measured relative to observed maximum, not only ten hearts',async()=>{const a=snapshot(),b=snapshot();b.status.health=300;assert.equal((await decisions([a,b])).at(-1).kind,'low_health');});
+test('relative health loss above five remains combat instead of triggering retreat',async()=>{const a=snapshot(),b=snapshot();b.status.health=300;assert.equal((await decisions([a,b])).at(-1).kind,'combat');});
 test('nearby creeper is an escape condition rather than an invitation to jump at it',async()=>{const s=snapshot();s.entities=[{id:8,name:'creeper',type:'hostile',pos:[3,64,.5]}];assert.equal((await decisions([s]))[0].kind,'creeper');});
+test('Tac reserves low-health retreat for five health or less',async()=>{const frames=[6,5].map(health=>{const s=snapshot();s.status.health=health;return s;});assert.deepEqual((await decisions(frames)).map(d=>d.kind),['combat','low_health']);});
 
 test('on a ledge, shield faces the diagonally approaching creeper instead of the closer zombie', async () => {
   const actions=[];
@@ -88,7 +89,7 @@ function escapeWorld({blocked=false,shortExit=false,liquid=false,clearAfter=Infi
       foodsUsed.push(body.item);food=20;result={used:true};
     }
     else if(url==='/dig'){digs.push(body.pos);blocks.set(JSON.stringify(body.pos),'air');result={};}
-    else if(url==='/control'){assert.equal(body.hit,undefined,'escape must not fight a crowd');controls.push(body);pos[0]-=Math.sin(body.yaw)*5.6*body.ms/1000;pos[2]-=Math.cos(body.yaw)*5.6*body.ms/1000;health=healthAfterRetreat;result={pos:[...pos]};}
+    else if(url==='/control'){controls.push(body);if(body.hit===undefined){pos[0]-=Math.sin(body.yaw)*5.6*body.ms/1000;pos[2]-=Math.cos(body.yaw)*5.6*body.ms/1000;}health=healthAfterRetreat;result={pos:[...pos]};}
     else throw new Error('unexpected protection API '+url);
     return {ok:true,result};
   }};
@@ -126,15 +127,15 @@ test('unavailable healing releases ordinary work and a newly nearby threat react
   assert.equal(frames[1].kind,'low_health');
   assert.equal(frames[2].kind,'low_health');
 });
-test('low-health protection stops waiting when food is unavailable and nearby mobs remain',async()=>{
-  const w=escapeWorld({blocked:true,health:6.5,food:17});
+test('at five health with no food and no route, Tac continues fleeing attempts',async()=>{
+  const w=escapeWorld({blocked:true,health:5,food:17});
   await scenario(w.api,async bridge=>{
     const started=Date.now();
     const out=await bridge.run('survive',{kind:'low_health'}).promise;
-    assert.equal(out.result.stopReason,'regeneration_unavailable');
+    assert.ok(['protection_unresolved','regeneration_unavailable'].includes(out.result.stopReason));
     assert.equal(out.result.protected,false);
-    assert.ok(Date.now()-started<16000);
-    assert.ok(out.state.combat.healingDeferred);
+    assert.ok(Date.now()-started<19000);
+    assert.ok(w.controls.some(c=>c.sprint===true&&c.hit===undefined));
   });
 });
 test('a checked escape route rejects liquid support instead of running into it',async()=>{
@@ -143,17 +144,20 @@ test('a checked escape route rejects liquid support instead of running into it',
 test('relative low health with an attacker executes retreat instead of returning ordinary work',async()=>{
   const w=escapeWorld({health:300,healthAfterRetreat:400});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'low_health',entity_id:1,pressure:{peakHealth:824}}).promise;assert.equal(out.result.protected,true);assert.ok(w.controls.length);assert.ok(w.postures.some(p=>p.shield));});
 });
-test('combat at critical absolute health hands the attacker to protection without attacking',async()=>{
-  const w=escapeWorld({health:6,healthAfterRetreat:14});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:1}).promise;assert.equal(out.result.protected,true);assert.ok(w.controls.length);});
+test('combat at five health hands the attacker to protection without attacking',async()=>{
+  const w=escapeWorld({health:5,healthAfterRetreat:14});await scenario(w.api,async b=>{const out=await b.run('jump_attack',{entity_id:1}).promise;assert.equal(out.result.protected,true);assert.ok(w.controls.length);});
 });
-test('hidden nearby enemies keep protection active rather than reopening a shelter immediately',async()=>{
-  const w=escapeWorld({blocked:true,clearAfter:2,hidden:true});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'},{onProgress:p=>w.progress.push(p)}).promise;assert.equal(out.result.protected,true);assert.ok(w.progress.some(p=>p.phase==='protection_hold'));assert.equal(w.controls.length,0);});
+test('hidden nearby threats still receive an immediate aimed attack attempt when routes fail',async()=>{
+  const w=escapeWorld({blocked:true,clearAfter:2,hidden:true});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'},{onProgress:p=>w.progress.push(p)}).promise;assert.ok(out.result.protected);assert.ok(w.controls.some(c=>c.hit===true));});
 });
-test('no route and no blocks keeps protection active until the threat leaves, without resuming work or error',async()=>{
-  const w=escapeWorld({blocked:true,clearAfter:2});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'},{onProgress:p=>w.progress.push(p)}).promise;assert.equal(out.result.protected,true);assert.equal(w.controls.length,0);assert.ok(w.progress.some(p=>p.phase==='protection_hold'));assert.ok(w.postures.some(p=>p.shield));});
+test('when every escape route is blocked, Tac faces and rapidly attacks the nearest threat',async()=>{
+  const w=escapeWorld({blocked:true,clearAfter:Infinity});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'},{onProgress:p=>w.progress.push(p)}).promise;assert.equal(out.result.stopReason,'protection_unresolved');assert.ok(w.controls.some(c=>c.hit===true));assert.ok(w.controls.filter(c=>c.hit===true).every(c=>c.ms<=100&&c.sprint===false));assert.ok(w.controls.some(c=>c.hit===true&&c.back===true&&c.forward===false),'close melee threats should trigger a short retreat while attacking');assert.ok(w.postures.some(p=>p.shield===true),'shield while the attacker is inside the spacing threshold');assert.ok(w.progress.some(p=>p.phase==='protection_fight_no_route'));});
+});
+test('at five health with no checked escape, Tac sprints away without attacking',async()=>{
+  const w=escapeWorld({blocked:true,clearAfter:Infinity,health:5});await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'low_health'},{onProgress:p=>w.progress.push(p)}).promise;assert.ok(['protection_unresolved','regeneration_unavailable'].includes(out.result.stopReason));assert.ok(w.controls.some(c=>c.sprint===true&&c.hit===undefined));assert.ok(w.progress.some(p=>p.phase==='protection_flee_no_route'));});
 });
 
-test('unresolved close threats reach a bounded shielded pause instead of keeping a native rescue loop forever',async()=>{
+test('unresolved close threats reach a bounded fallback instead of keeping a native rescue loop forever',async()=>{
   const w=escapeWorld({blocked:true,clearAfter:Infinity});
   const started=Date.now();
   await scenario(w.api,async bridge=>{
@@ -161,8 +165,7 @@ test('unresolved close threats reach a bounded shielded pause instead of keeping
     assert.equal(out.result.protected,false);
     assert.equal(out.result.stopReason,'protection_unresolved');
     assert.equal(out.state.combat.protection.active,true);
-    assert.ok(w.postures.some(p=>p.shield));
-    assert.equal(w.controls.length,0);
+    assert.ok(w.controls.some(c=>c.hit===true));
   });
   assert.ok(Date.now()-started<19000);
 });
@@ -180,7 +183,7 @@ test('interrupted protection remembers its own shelter and reopens both doorway 
   await scenario(w.api,async b=>{const out=await b.run('survive',{kind:'surrounded'}).promise;assert.equal(out.result.protected,true);assert.deepEqual(w.digs,[[1,64,0],[1,65,0]]);},{combat:{protection:{active:true,dimension:'overworld',blocks}}});
 });
 
-test('cliff shelter attaches a foundation to the ledge before building the unsupported wall',async()=>{
+test('route failure attacks the scanned threat instead of stopping to build a shelter',async()=>{
   const foundation=[1,63,0],wall=[1,64,0],roof=[1,65,0];
   const key=q=>JSON.stringify(q);
   const building=new Map(),placements=[];
@@ -190,21 +193,18 @@ test('cliff shelter attaches a foundation to the ledge before building the unsup
     let result={};
     if(url==='/status')result={pos:[.5,64,.5],alive:true,ready:true,dimension:'overworld',health:12,food:20,on_ground:true,held:{name:'stone_pickaxe'}};
     else if(url==='/inventory')result={items:[{name:'cobblestone',count:3},{name:'stone_pickaxe',count:1}],empty_slots:34};
-    else if(url==='/get_entities')result={entities:++checks===1?[zombie(1,[2.5,64,.5])]:[]};
+    else if(url==='/get_entities')result={entities:++checks<200?[zombie(1,[2.5,64,.5])]:[]};
     else if(url==='/get_block')result={name:block(body.pos),diggable:true};
-    else if(url==='/place'){
-      placements.push(body.pos);
-      building.set(key(body.pos),'cobblestone');
-    }
+    else if(url==='/place'){placements.push(body.pos);building.set(key(body.pos),'cobblestone');}
+    else if(url==='/control')result={};
     else if(url==='/dig')building.set(key(body.pos),'air');
-    else if(url!=='/posture'&&url!=='/look'&&url!=='/equip')throw new Error(url);
+    else if(url!=='/posture'&&url!=='/look'&&url!=='/equip'&&url!=='/control')throw new Error(url);
     return {ok:true,result};
   }};
   await scenario(api,async bridge=>{
     const out=await bridge.run('survive',{kind:'surrounded'}).promise;
-    assert.equal(out.result.protected,true);
-    assert.deepEqual(placements,[foundation,wall,roof]);
-    assert.equal(block(foundation),'cobblestone');
-    assert.equal(block(wall),'air');
+    assert.equal(out.result.stopReason,'protection_unresolved');
+    assert.deepEqual(placements,[]);
+    assert.ok(out.result.protected===false);
   });
 });

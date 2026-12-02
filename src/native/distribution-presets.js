@@ -1,5 +1,6 @@
 import { analyzeCraftingPlan } from "../action/crafting-tree.js";
 import { canContinueWithoutHealing } from "./distribution-context.js";
+import { needsSurfaceForWood, surfaceAscentActions } from "./surface-access.js";
 
 const STAIR_HEADINGS = new Map([["x", [1, 0]], ["-x", [-1, 0]], ["z", [0, 1]], ["-z", [0, -1]]]);
 const MINING = new Set(["fishbone_mine", "staircase_up", "staircase_down"]);
@@ -83,6 +84,14 @@ export function selectDistributionPreset(snapshot, { failure, continuation, nati
       : { id: "cave-resume", hold: "等待矿洞周围的威胁解除和地面状态确认" };
   }
   if (!calm || !Array.isArray(inventory?.items)) return null;
+
+  if (action.type === "chop_tree" && error?.code === "resource_unavailable" && needsSurfaceForWood(snapshot)) {
+    const ascent = surfaceAscentActions(snapshot, blocked);
+    if (ascent.length) return {
+      id: "surface-wood-recovery", title: "先上行到地表，再补木料并续跑原任务",
+      task: { ...resume, actions: [...ascent, ...resume.actions] }
+    };
+  }
 
   const carried = [...inventory.items, inventory.held, inventory.offhand].filter(Boolean);
   const hasPick = carried.some(item => PICKAXES.test(itemName(item)) && item.count !== 0);

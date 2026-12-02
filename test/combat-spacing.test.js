@@ -4,8 +4,8 @@ import { TacticalSurvivalScript } from "../src/skills/tactical-survival.js";
 import { TacController, normalizeTactics } from "../src/tac/tac-controller.js";
 import { EventBus } from "../src/core/events.js";
 
-test("Tac shields between attacks against archers but still retreats at low health", async () => {
-  for (const health of [20, 6]) {
+test("Tac shields between attacks and only retreats at five health or less", async () => {
+  for (const health of [20, 6, 5]) {
     const order = [], status = { alive: true, ready: true, health, pos: [0.5, 64, 0.5] };
     const hostile = { id: 1, name: "skeleton", type: "hostile", pos: [2, 64, 0.5], dist: 1.5 };
     const worldModel = { latest: { status, entities: [hostile] }, events: new EventBus() };
@@ -17,7 +17,7 @@ test("Tac shields between attacks against archers but still retreats at low heal
     tac.survival.respond = async ({ responses }) => { if (responses.length) order.push(responses); };
     try {
       await tac.tick();
-      assert.deepEqual(order, ["attack", health < 10 ? ["shield", "flee", "eat"] : ["shield"]]);
+      assert.deepEqual(order, health <= 5 ? [["shield", "flee", "eat"]] : ["attack", ["shield"]]);
     } finally { tac.stop(); }
   }
 });

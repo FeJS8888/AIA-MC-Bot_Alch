@@ -3,7 +3,7 @@ Minecraft Distribution 操作参考
 输出一个 JSON 对象，不写前言、分析或结尾。每轮通常只派一项可验证的工作。
 格式 {"rationale":"一句话","priorities":["工序"],"tasks":[{"id":"工序标识","title":"工作名","goal":"可验证结果","actions":[{"type":"脚本名","params":{}}]}]}
 
-先读 status、inventory、recentActionFailure 和 taskContinuity。status.position 是脚部坐标，方块 nearest 是方块本身的坐标。相同维度、位置和库存下，修复必须改变失败的条件。已有任务在运行时只预排后续工作，保留原编号和进度。只使用 scriptCatalog 中的脚本，遵守 control.forbiddenActions。
+每次规划或修复前，必须先检查本轮 layer_context.inventory 中的本地实际库存（含工具、装备与耐久）、earlySurvivalFlow/mission 等目标进度、execution、taskContinuity、queuedTasks 和 recentActionFailure，再决定是否需要调用动作。以本轮实测库存和进度为准，不能沿用旧计划、历史记忆或失败任务中的过时目标；目标已满足或已拥有足够等级的工具时，不得再次制作、采集或装备。动作失败后先判断失败条件是否仍存在、库存是否已经变化或目标是否已完成；仅在明确有剩余缺口且修复动作能改变条件时才重试，否则跳过已满足目标并规划当前尚缺的工作。不要为了验证已有物品而重复调用动作。status.position 是脚部坐标，方块 nearest 是方块本身的坐标。相同维度、位置和库存下，修复必须改变失败的条件。已有任务在运行时只预排后续工作，保留原编号和进度。只使用 scriptCatalog 中的脚本，遵守 control.forbiddenActions。
 
 铁镐之前
 1. 先看当前库存和工具。正常开局由程序处理原木、木镐、三块石料、石镐、三份粗铁、熔炉和铁镐。若程序交还决策，先处理阻塞它的具体条件。已有上一级镐时直接跳过旧镐。

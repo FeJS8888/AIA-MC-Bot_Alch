@@ -7,7 +7,7 @@ J Engine::survive(const J& p){
   const auto recoveryHealth=[&](const J& current){
     return std::max(10.0,0.4*std::max(observedPeak,current.value("max_health",20.0)));
   };
-  const bool protect=lowHealth||std::set<std::string>{"surrounded","damage_pressure","armor_risk","ranged_pressure","creeper","ineffective_combat"}.count(kind);
+  const bool protect=lowHealth||std::set<std::string>{"surrounded","damage_pressure","armor_risk","ranged_pressure","creeper","ineffective_combat","blocked_threat"}.count(kind);
   if(protect){
     const auto sealedAt=[&](P feet){for(P dir:dirs){P wall=add(feet,dir);for(int y=0;y<=2;y++)if(!support(block(add(wall,{0,y,0}),true)))return false;}return support(block(add(feet,{0,2,0}),true));};
     if(shield)equip("shield","off-hand");
@@ -78,7 +78,7 @@ J Engine::survive(const J& p){
     while(true){
       s=status(false);if(s.value("in_water",false)||s.value("submerged",false)){reachShore();continue;}if(s.value("in_lava",false))return survive({{"kind","lava"},{"combatAttempted",true}});
       inv=inventory();shield=count(inv,"shield")>0;if(shield)equip("shield","off-hand");
-      if(lowHealth&&s.value("health",20.0)<recoveryHealth(s)&&s.value("food",20)<18&&clockms()-protectionStarted>=12000){
+      if(lowHealth&&s.value("health",20.0)>5.0&&s.value("health",20.0)<recoveryHealth(s)&&s.value("food",20)<18&&clockms()-protectionStarted>=12000){
         state["combat"]["healingDeferred"]={{"health",s.value("health",20.0)},{"food",s.value("food",20)},{"dimension",dimension}};
         protection["active"]=false;protection["lastPos"]=s["pos"];save();
         if(shield)api("posture",{{"shield",true}});else api("posture",J::object());
@@ -181,6 +181,57 @@ J Engine::survive(const J& p){
         s=status(false);if(shield)api("posture",{{"shield",true}});if(point(s["pos"])!=feet){moves++;moved=true;holding=false;protection["lastPos"]=s["pos"];save();progress("protection_retreat",{{"kind",kind},{"moves",moves},{"pos",s["pos"]},{"threats",threats.size()}});break;}blocked.insert({feet,q});
       }
       if(moved)continue;
+      if(closest.is_object()){
+        const double dx=closest["pos"][0].get<double>()-s["pos"][0].get<double>();
+        const double dz=closest["pos"][2].get<double>()-s["pos"][2].get<double>();
+        const double d=std::hypot(dx,dz);
+        const double yaw=std::atan2(-dx,-dz);
+        if(s.value("health",20.0)<=5.0){
+          const double awayYaw=std::atan2(dx,dz);
+          api("posture",J::object());
+          api("control",{{"forward",true},{"sprint",true},{"jump",true},{"yaw",awayYaw},{"ms",180},{"stop_on",J::array({"death"})}});
+        }else{
+          const std::string targetName=name(closest);
+          const bool creeper=targetName=="creeper";
+          const bool ranged=std::set<std::string>{"skeleton","stray","bogged","pillager","illusioner","witch","blaze","ghast"}.count(targetName);
+          const bool tooClose=d<2.65;
+          const bool tooFar=!ranged&&!creeper&&d>3.0;
+          bool stepSafe=false;
+          if((tooClose||tooFar)&&d>.01&&s.value("on_ground",false)){
+            const double travel=std::min(.32,std::abs(d-(tooClose?2.85:2.9)));
+            const double sign=tooClose?-1.0:1.0;
+            const P feet=point(s["pos"]);std::vector<P> route;P previous=feet;
+            const int steps=std::max(1,int(std::ceil(travel/.10)));
+            for(int i=1;i<=steps;i++){
+              P cell;const double t=travel*i/steps;
+              cell[0]=int(std::floor(s["pos"][0].get<double>()+sign*dx/d*t));cell[1]=feet[1];
+              cell[2]=int(std::floor(s["pos"][2].get<double>()+sign*dz/d*t));
+              route.push_back(cell);
+              if(cell[0]!=previous[0]&&cell[2]!=previous[2]){route.push_back({cell[0],cell[1],previous[2]});route.push_back({previous[0],cell[1],cell[2]});}
+              previous=cell;
+            }
+            stepSafe=std::all_of(route.begin(),route.end(),[&](P cell){return stand(cell);});
+          }
+          const bool retreat=tooClose&&stepSafe;
+          const bool approach=tooFar&&stepSafe;
+          // Creepers can explode inside sword reach; ranged mobs can attack
+          // from afar. Hold a shield against those threats instead of
+          // closing the gap. For ordinary melee mobs, only move along a
+          // freshly verified short step and stay near the edge of sword range.
+          if((creeper||ranged||tooClose)&&shield)api("posture",{{"shield",true}});
+          else api("posture",J::object());
+          const bool swing=!creeper;
+          J control={{"forward",approach},{"back",retreat},{"sprint",false},{"yaw",yaw},{"ms",100},{"stop_on",J::array({"death"})}};
+          if(swing){control["hit"]=true;control["hit_interval_ms"]=500;}
+          api("control",control);
+        }
+        s=status(false);
+        if(s.value("health",20.0)<=5.0&&s.value("on_ground",false))api("posture",{{"shield",shield}});
+        progress(s.value("health",20.0)<=5.0?"protection_flee_no_route":"protection_fight_no_route",{{"kind",kind},{"entityId",closest.value("id",-1)},{"distance",d},{"health",s.value("health",0.0)}});
+        holding=false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        continue;
+      }
       // An enclosed pocket can be sealed without leaving the current cell.
       // Never excavate a shelter while being surrounded or consume valuables.
       sealPocket(feet,false);

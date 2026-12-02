@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { estimateEarlySurvivalProgress } from "../src/strategy/early-survival-flow.js";
 
-test("early survival flow estimates the next stage from inventory and depth evidence", () => {
+test("early survival flow waits for twelve logs before advancing to wooden tools", () => {
   const starter = estimateEarlySurvivalProgress({ environment: { status: { pos: [0, 91, 0] }, inventory: { items: [{ name: "crafting_table", count: 1 }] } } });
-  assert.equal(starter.phases[0].status, "done");
-  assert.equal(starter.phases[1].status, "active");
+  assert.equal(starter.phases[0].status, "active");
+  assert.equal(starter.phases[1].status, "upcoming");
+  const enoughLogs = estimateEarlySurvivalProgress({ environment: { status: { pos: [0, 91, 0] }, inventory: { items: [{ name: "oak_log", count: 12 }] } } });
+  assert.equal(enoughLogs.phases[0].status, "done");
+  assert.equal(enoughLogs.phases[1].status, "active");
   const underground = estimateEarlySurvivalProgress({ environment: { status: { pos: [0, 39, 0] }, inventory: { items: [{ name: "stone_pickaxe", count: 1 }, { name: "stone_axe", count: 1 }, { name: "coal", count: 8 }] } }, nativeState: { workareas: [] } });
   assert.equal(underground.phases[4].status, "done");
   assert.equal(underground.phases[3].status, "active");
