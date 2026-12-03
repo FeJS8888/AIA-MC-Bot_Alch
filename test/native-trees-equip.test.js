@@ -188,6 +188,50 @@ test("tree harvest finishes the connected six-log birch after reaching the inven
   });
 });
 
+test("tree harvest clears one safe natural obstacle beside a log before mining it", async () => {
+  const logs = new Set(["2,64,0"]), dug = [], wood = { count: 0 };
+  const cleared = new Set();
+  await fixture({ async request(url, { body = {} } = {}) {
+    const key = body.pos?.join(",");
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos: [0.5, 64, 0.5], dimension: "overworld", held: { name: "stone_axe", count: 1, slot: 36 } } };
+    if (url === "/inventory") return { ok: true, result: { items: [{ name: "stone_axe", count: 1, slot: 36 }, { name: "birch_log", count: wood.count }], empty_slots: 34 } };
+    if (url === "/get_entities") return { ok: true, result: { entities: [] } };
+    if (url === "/find_blocks") return { ok: true, result: { blocks: [...logs].map(pos => ({ pos: pos.split(",").map(Number), name: "birch_log" })) } };
+    if (url === "/get_block") return { ok: true, result: { name: logs.has(key) ? "birch_log" : key === "1,65,0" && !cleared.has(key) ? "dirt" : body.pos[1] < 64 ? "stone" : "air", diggable: true } };
+    if (url === "/dig") {
+      if (key === "1,65,0") { assert.equal(body.collect, false);cleared.add(key);dug.push("obstacle");return { ok: true, result: {} }; }
+      assert.equal(body.collect, true);
+      assert.equal(key, "2,64,0");logs.delete(key);wood.count++;dug.push("log");return { ok: true, result: {} };
+    }
+    throw new Error(`unexpected ${url}`);
+  } }, async bridge => {
+    const outcome = await bridge.run("chop_tree", { targetCount: 1 }).promise;
+    assert.equal(outcome.result.targetReached, true);
+    assert.deepEqual(dug, ["obstacle", "log"]);
+    assert.equal(logs.size, 0);
+  });
+});
+
+test("tree access fills a nearby supported landing without placing into the bot's body", async () => {
+  const logs = new Set(["2,64,0"]), placed = new Map(), actions = [];
+  let wood = 0;
+  await fixture({ async request(url, { body = {} } = {}) {
+    const key = body.pos?.join(",");
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos: [0.5, 64, 0.5], dimension: "overworld", held: { name: "stone_axe", count: 1, slot: 36 } } };
+    if (url === "/inventory") return { ok: true, result: { items: [{ name: "stone_axe", count: 1, slot: 36 }, { name: "cobblestone", count: 2 }, { name: "birch_log", count: wood }], empty_slots: 32 } };
+    if (url === "/get_entities") return { ok: true, result: { entities: [] } };
+    if (url === "/find_blocks") return { ok: true, result: { blocks: [...logs].map(pos => ({ pos: pos.split(",").map(Number), name: "birch_log" })) } };
+    if (url === "/get_block") return { ok: true, result: { name: logs.has(key) ? "birch_log" : placed.get(key) || (key === "0,63,0" || body.pos[1] < 63 ? "stone" : "air"), diggable: true } };
+    if (url === "/place") { assert.notDeepEqual(body.pos, [0, 64, 0]);assert.notDeepEqual(body.pos, [0, 65, 0]);placed.set(key, body.item);actions.push(["place", body.pos]);return { ok: true, result: {} }; }
+    if (url === "/dig") { assert.deepEqual(body.pos, [2, 64, 0]);logs.delete(key);wood++;actions.push(["dig", body.pos]);return { ok: true, result: {} }; }
+    throw new Error(`unexpected ${url}`);
+  } }, async bridge => {
+    const outcome = await bridge.run("chop_tree", { targetCount: 1 }).promise;
+    assert.equal(outcome.result.targetReached, true);
+    assert.deepEqual(actions, [["place", [1, 63, 0]], ["dig", [2, 64, 0]]]);
+  });
+});
+
 async function workshopFixture(failSecond, run) {
   const stock = { crafting_table: 1, stick: 4, cobblestone: 6 }, events = [];
   let bench;

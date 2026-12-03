@@ -58,6 +58,53 @@ J Engine::harvestTrees(const J& p){
   auto saveTree=[&](){J points=J::array();for(P q:connected)points.push_back(jp(q));saved={{"active",active},{"dimension",dimension},{"root",jp(root)},{"connected",points},{"updatedAt",wallms()}};save();};
   auto report=[&](std::string phase){progress(phase,{{"root",jp(root)},{"currentCount",current},{"targetCount",target},{"mined",mined},{"treesCompleted",trees},{"incompleteTrees",incomplete},{"workCompleted",std::max(0,current-initial)},{"workTotal",std::max(0,target-initial)},{"finishingTree",active&&current>=target},{"scanCount",scans}});};
   auto onPillar=[&](){auto& t=state["treePillar"];return t.is_object()&&t.value("active",false);};
+  // Make one bounded attempt to create a safe standing cell before asking the
+  // pathfinder to reach a log.  This is deliberately local and cellwise:
+  // only natural, diggable obstacles are removed, and a missing floor is
+  // filled only when the placement has a verified support face.  Never touch
+  // the bot's feet/head cells, the target log, protected blocks, liquids or
+  // loose blocks.  The returned bool only says that a usable adjacent cell
+  // now exists; it does not move the bot and therefore cannot self-block.
+  auto prepareTreeAccess=[&](P targetBlock){
+    auto isLeaf=[&](const std::string& n){return ends(n,"_leaves")||n=="azalea_leaves"||n=="flowering_azalea_leaves";};
+    auto clearable=[&](P cell,const J& b){const auto n=name(b);return !air(b)&&!liquid(b)&&!falling(b)&&!important(b)&&!protectedAt(cell)&&(terrain(b)||isLeaf(n))&&b.value("diggable",true);};
+    const auto live=status();const P self=point(live["pos"]),headSelf=add(self,{0,1,0});
+    std::vector<P> sides;for(P d:dirs)sides.push_back(add(targetBlock,d));
+    std::stable_sort(sides.begin(),sides.end(),[&](P a,P b){return distance(self,a)<distance(self,b);});
+    int cleared=0,placed=0;
+    for(P standCell:sides){
+      const P floor=add(standCell,{0,-1,0}),head=add(standCell,{0,1,0});
+      observe({targetBlock,floor,standCell,head},true);
+      if(!isLog(name(block(targetBlock,true))))return false;
+      auto canStand=[&](){return support(block(floor,true))&&passable(block(standCell,true))&&passable(block(head,true));};
+      if(canStand()){if(cleared||placed)progress("tree_target_prepared",{{"target",jp(targetBlock)},{"standAt",jp(standCell)},{"cleared",cleared},{"placed",placed}});return true;}
+      // Clear headroom first.  A body cell is never a legal construction
+      // target, even if an API response claims it is empty.
+      for(P cell:{head,standCell}){
+        if(cell==self||cell==headSelf)continue;
+        auto obstacle=block(cell,true);if(passable(obstacle))continue;
+        if(!clearable(cell,obstacle))break;
+        try{
+          tool(isLeaf(name(obstacle))||ends(name(obstacle),"_log"),name(obstacle));
+          dig(cell,false,false,false);cleared++;
+        }catch(const Failure& e){if(!localFailure(e))throw;break;}
+        observe({targetBlock,floor,standCell,head},true);
+      }
+      if(!canStand()){
+        auto floorBlock=block(floor,true);
+        const bool localLanding=standCell[1]==self[1]&&std::hypot(double(standCell[0]-self[0]),double(standCell[2]-self[2]))<=3.0;
+        if(air(floorBlock)&&localLanding&&!onPillar()&&standCell!=self&&head!=self&&floor!=self&&floor!=headSelf){
+          bool hasFace=false;
+          for(P v:std::array<P,6>{P{1,0,0},P{-1,0,0},P{0,1,0},P{0,-1,0},P{0,0,1},P{0,0,-1}})
+            if(support(block(add(floor,v),true))){hasFace=true;break;}
+          if(hasFace){try{place(floor,filler());placed++;observe({floor,standCell,head},true);}catch(const Failure& e){if(e.code!="missing_item")throw;}}
+        }
+      }
+      if(canStand()){if(cleared||placed)progress("tree_target_prepared",{{"target",jp(targetBlock)},{"standAt",jp(standCell)},{"cleared",cleared},{"placed",placed}});return true;}
+    }
+    if(cleared||placed)progress("tree_target_unprepared",{{"target",jp(targetBlock)},{"cleared",cleared},{"placed",placed}});
+    return false;
+  };
   auto climbFor=[&](P targetBlock){
     auto live=status();P feet=point(live["pos"]);auto& tower=state["treePillar"];
     if(std::hypot(double(feet[0]-targetBlock[0]),double(feet[2]-targetBlock[2]))>3.0)return false;
@@ -147,6 +194,8 @@ J Engine::harvestTrees(const J& p){
     P q=candidates.front();candidates.erase(candidates.begin());
     try{
       if(!isLog(name(block(q,true))))continue;
+      prepareTreeAccess(q);
+      if(!isLog(name(block(q,true)))){candidates.clear();continue;}
       // Eye-to-block reach includes the upper trunk. The old feet-distance
       // 2.8 rule rejected normal birch crowns despite being in digging reach.
       if(eyeDistance(q)>4.2){

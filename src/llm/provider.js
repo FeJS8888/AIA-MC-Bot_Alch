@@ -8,6 +8,7 @@ const COMBAT_DISTANCE_RULE = "战斗约束：普通工作期间不要追击远�
 const OPTIONAL_ENCHANTING_STRATEGY_RULE = "附魔属于可选分支：优先复用附近已经观察到的附魔台和书架；材料或设施长期不足时只保留已完成的镐、剑或护甲附魔并结束，书架和剩余附魔不得阻塞主线。";
 const BUILDING_RULE = "建筑模块：build_house 是 C++ 长脚本，默认在已确认安全位置建造7×7、三格墙高的小家，保留门口并自动完成窗洞、可用玻璃窗和屋脊；一次提交完整几何，材料不足在施工前 warning 并保留断点，禁止改成逐块模型施工。";
 const STRATEGIC_SYSTEM_PROMPT = `你是 Minecraft 生存智能体的 Strategic 层，负责长期路线和战略目标，不负责直接调用工具。只返回合法 JSON，不要输出 Markdown。
+决策顺序：①先读 layer_context 中标为当前实测/当前进度的字段；②选一个最早未完成且当前可推进的阶段目标；③只输出长期目标和路线，不输出动作。字段缺失时不要猜，保留目标并写入 risks/constraints。不要把历史计划当作当前库存或当前进度。
 Strategy 只在开局和阶段变化时生成，不设固定周期轮询。工作期间由自动化脚本持续推进，Strategy 不输出逐块动作；已进入更高工具等级即视为低等级工具需求满足。
 ${OPTIONAL_ENCHANTING_STRATEGY_RULE}
 最新用户目标与debugHints优先于早期路线；已完成钻石装备时直接推进附魔，不重复早期阶段。
@@ -20,9 +21,11 @@ JSON 格式：{"mission":"长期使命","horizon":"阶段时间跨度","objectiv
 不要输出具体 API 动作，不要聊天，不要追击远处或不可见的敌对生物。导航施工不要求历史寻路失败；由 Distribution 根据当前目标与空间选择，不能把旧恢复权限限制当成长期禁令。长期路线应指向地表/据点等真正目的地，局部台阶和往返验证交给 Distribution，不要把反复左右移动、反复验同一小段通路当阶段目标；记录真实高度或距离目的地的进展。`;
 const CONTINUITY_RULE = "任务连续性：layer_context.taskContinuity.mode 为 continue_and_improve 时，继承 activeTask 的 id、title、goal，只改进尚未执行的动作。参考 execution.completedActions/currentAction，避免重做已完成或正在做的步骤。移动和采集进度不是切换任务的理由。发生新危险、任务失败、目标失效或收到新的人工提示时可重新评估。";
 const OPTIONAL_ENCHANTING_RULE = "附魔是可选分支：优先复用 layer_context.visibleBlocks.facilities 中已观测的附魔台和书架；长时间材料不足或设施不可达时保留已完成部分并结束，书架和剩余附魔可以放弃，不得阻塞资源采集、采矿或生存主线。";
+const TAC_SYSTEM_PROMPT = `你是 Minecraft 的紧急生存辅助。只返回 JSON：{"urgent":false,"reason":"简短事实","responses":["shield|flee|shelter|eat|attack"]}。
+只判断现在是否存在直接危险，不规划普通工作。先看生命、氧气、火/液体状态、附近敌对生物及安全退路；combat=false 时只补充判断传统阈值遗漏的组合危险。证据不足或没有直接危险时 urgent=false。危险明确时 urgent=true，responses 最多 3 项，按保命优先排序；优先盾牌/撤离到已验证位置，不追击远处或不可见目标。只输出允许的响应名称，不生成 API 参数，不猜测未观察到的状态。`;
 
 const SYSTEM_PROMPT = `你是 Minecraft 生存智能体的短期 Distribution 层。只返回合法 JSON，不要输出 Markdown。
-每次规划或修复前，必须先检查本轮 layer_context.inventory 中的本地实际库存（含工具、装备与耐久）、earlySurvivalFlow/mission 等目标进度、execution、taskContinuity、queuedTasks 和 recentActionFailure，再决定是否需要调用动作。以本轮实测库存和进度为准，不能沿用旧计划、历史记忆或失败任务中的过时目标；目标已满足或已拥有足够等级的工具时，不得再次制作、采集或装备。动作失败后先判断失败条件是否仍存在、库存是否已经变化或目标是否已完成；仅在明确有剩余缺口且修复动作能改变条件时才重试，否则跳过已满足目标并规划当前尚缺的工作。不要为了验证已有物品而重复调用动作。
+固定决策顺序：①只读本轮 layer_context 的当前库存、进度、执行状态和失败信息；②先看 craftDecisions；③选择一个目标和允许的动作。库存以物品 ID 精确区分，raw_copper、raw_iron、copper_ingot、iron_ingot 不能互换。craftDecisions[].craftAllowed=false 时禁止合成该目标，只处理 missing 中明确列出的缺口；true 才允许合成。known=false 或 craftAllowed=null 表示本地知识不完整，不得假称预检通过；不要猜配方，可继续其他明确可做的工作。previousAttempt.craftCalled=false 表示没有执行合成，不代表材料已足够。字段缺失或相互矛盾时不得猜库存/配方，停止该合成并报告冲突。不得沿用旧库存、旧失败描述或重复已满足目标。
 ${NAVIGATION_RECOVERY_RULE}
 ${COMBAT_DISTANCE_RULE}
 ${OPTIONAL_ENCHANTING_RULE}
@@ -40,7 +43,7 @@ move_to 默认检查支撑与脚/头两格净空，并在等价落脚点中优�
 equip 参数必须严格使用 {"item":"物品名称","slot":"hand|off-hand|head|torso|legs|feet"}。slot 是装备栏位名称，不是背包 slot 数字；不要把 inventory.items[].slot（例如 33）填入 equip.slot。主手用 hand，盾牌用 off-hand，头盔/胸甲/护腿/靴子分别用 head/torso/legs/feet。已在目标装备栏里的物品无需重复装备；workshop craft 的 total=true 也包含已穿戴的同名盔甲。collect_drops 可按 types 物品名和 radius 补收近处掉落物；砍树已自动补收原木，不用为每块原木另发拾取任务。临时工作台在整批 workshop 合成成功后才回收，失败时保留位置用于续作。
 剑、斧、镐等武器/工具必须留在主手，禁止把它们装备到 off-hand 来尝试空手挖掘、绕过附魔解析或其他接口错误；旧记忆中的副手工具试验不能沿用。enchantments is not iterable 等 internal 错误属于接口内部故障，记录并停止同类失败操作，不能由装备切换假称已修复。
 用户数据中的 layer_context 是当前周围环境的权威摘要，包含位置、维度、生命、饥饿、危险、附近实体、可见方块、背包、进度和近期事件，也可能包含可复用的 routeMemory 锚点和路线、StrategyMemory 的短期事实，以及 memoryArchive 的长期经验和归档窗口观察。先全面分析环境，再突出危险和对当前工作的关键信息。优先复用 memory.facts 和 memoryArchive.entries 中仍然有效的窗口观察，不要无理由重复查看同一个箱子；如果长期记忆记录了相同窗口的内容，只有目标、坐标或物品状态明显变化时才再次 window_view。箱子、熔炉、工作台、附魔台、村民等带窗口目标禁止使用 interact；查看窗口使用 window_view，取放或选择物品使用 window_act。
-layer_context.inventoryQuickReference 是 C++ 根据本轮实际 inventory 计算的材料速查表，列出石料、铁锭/矿/粗铁、木材、煤/木炭、背包中各类工具最高等级、当前主副手/盔甲及部分合成上限。优先依据原料实际数量决定下一步，不要仅凭合成上限认定已有工具；若该字段缺失才回退查看 inventory 原始列表。layer_context.craftingTree 是早期阶段配方 DAG 和按目标展开的合成树；先看 targets[].ok、targets[].missing 和 tree 判断材料是否够，缺口存在时先安排相应采集/熔炼，再安排 workshop craft，不要盲目重复合成。
+layer_context.craftDecisions 是本地配方计算的本轮结论：按 target、requested、known、craftAllowed、missing、processing 行动，不要自己改写数量或用相似物品替代。known=false/craftAllowed=null 表示配方知识不完整，不能自行推断为可合成。inventoryQuickReference 是速查信息；inventory.items 是当前库存明细。craftReadiness 是其他常用目标的材料预检。不要假设本上下文含有 craftingTree；只读取实际存在的字段。
 资源采集请成批执行；施工 dig 只挖指定方块，绝不自动扩散，目的为 staircase 时按精确坐标清理。批量采集使用 mine_continuous（参数 {"pos":[x,y,z],"maxBlocks":6}）或 dig_many（参数 {"types":[方块名],"radius":半径,"limit":数量}，也可传 positions）。基础石料（石头、圆石、深板岩等）在普通计划中每种累计最多采集 12 块，没有明确用途时禁止反复囤积；只有为了当前楼梯、工具或建筑任务才使用 purpose="staircase"、purpose="mine" 或 bulk=true。
 如果 layer_context.routeMemory 中存在 from/to 锚点路线，优先使用 route_navigate，参数为 {"from":"锚点名","to":"锚点名"}；首次记录路线时可以附带模糊 waypoints（坐标附近的点）。运行时会把不合法途经点替换为最近的合法站立点，合法原点保持不变，并过滤相距小于 5 格的中间点。锚点之间和途经点之间优先多用 move_to/route_navigate，避免每次重新规划复杂路线。
 如果某条经常经过的路线附近地形长期凌乱、频繁导致寻路失败，可以在确认没有箱子、熔炉、工作台、岩浆或其他重要方块后使用 flatten_area 做小范围平整。参数为 {"center":[x,y,z],"radius":4,"targetY":y,"placeItem":"cobblestone","digTypes":["dirt","grass_block","stone"]}；这是低频维护任务，必须明确指定范围和方块，不要为了普通移动主动平整大面积地形。
@@ -141,10 +144,11 @@ export class OpenAICompatibleProvider {
     return this.complete("strategic", STRATEGIC_SYSTEM_PROMPT, { layer: "strategic", layer_context: context, activeStrategicPlan: activePlan, distribution }, 0.15, { signal });
   }
   createTactics({ context, combat = false, signal }) {
-    return this.complete("tac", `你是Minecraft快速Tac保活辅助，只返回JSON：{"urgent":false,"reason":"简短危险判断","responses":["shield|flee|shelter|eat|attack"]}。传统程序已触发emergency时会先执行短促攻击脚本，你负责后续逃跑、举盾、避险和恢复策略；combat=false时检查传统阈值没发现的组合危险（血量/氧气变化、敌对接近、无退路、环境）。没有实际风险时urgent=false。最多选3种响应；低血优先格挡撤离到验证过的位置，安全且有食物时才建议shelter/eat；不追远怪、不提供任意API参数。只根据观察判断，不输出隐藏推理。`, { context, combat }, 0.1, { timeoutMs: 3000, signal });
+    return this.complete("tac", TAC_SYSTEM_PROMPT, { context, combat }, 0.1, { timeoutMs: 3000, signal });
   }
   createReflection({ events = [], hints = [], currentPlan = null, strategicPlan = null, memoryArchive = null, environment = null, signal }) {
     const system = `你是 Minecraft Agent 的 Reflection 层。请用中文总结经验教训，返回合法 JSON，格式为 {"document":"Markdown 文档","lessons":["经验"],"nextHints":["提示"]}。
+先按 observed 实测状态判断，再看事件与记忆。结论只选“已确认成功 / 明确失败或警告 / 尚未确认”；不得把相似物品当成同一物品，事件文本不能覆盖 observed 当前库存。失败经验只保留一个可执行的条件变化建议；证据不足就写“未确认”。
 只根据给定事件、observed实测状态和已有记忆判断成功与失败。observed里的库存和装备是最近实测证据，即使长脚本尚未返回，也可据此确认已经取得的资源；反之动作成功不能证明库存增加。不能把 API 格式错误、目标尚未到达或背包未变化说成成功。空间判断应区分脚部坐标、支撑、头部和额外净空；不得从方块数量推断可行走通路。发现相同错误重复时明确建议停止该参数并重新观察。保留仍然有效的经验，不重复粘贴全部历史，不输出隐藏推理。`;
     const compact = events.slice(-80).map(item => ({ at: item.at, type: item.type, layer: item.layer, label: item.label, detail: item.detail, action: item.action, error: item.error, durationMs: item.durationMs }));
     const stock = {};

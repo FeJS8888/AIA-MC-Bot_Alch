@@ -110,7 +110,7 @@ class Engine {
   void navigate(P goal,bool construct=false); std::vector<P> localPath(P start,P goal); bool exposedAhead(P next,P forward); bool recordedPassage(P feet); void corridor(P target,std::string material="",bool allowOpenSpace=true,bool sweep=true); void staircase(bool up,int steps,P direction,std::string material="",bool allowOpenSpace=true,int ironTarget=0); void bridge(P goal,std::string material=""); void pillar(int height,std::string material="");
   void approach(P p,bool localOnly=false); void restoreMiningPosition(P p); void tool(bool wood,std::string resource=""); void deferOre(P p,std::string resource,int requiredTier); void recoverTreePillar();
   J gather(const J& params,bool wood); J harvestTrees(const J& params); J collectDrops(const J& params); J fishbone(const J& params); J buildWorkarea(const J& params); J buildBase(const J& params); J workshop(const J& params); J combat(const J& params); J survive(const J& params); J maintain(const J& params); J recover(const J& params);
-  J craft(std::string item,int count,J table=nullptr,bool reclaim=true); void reclaimWorkbench(); J recipes(std::string item,int requested,const J& inv); P facility(std::string kind,const J& params); J route(const J& params); J anchor(const J& params);
+  J craft(std::string item,int count,J table=nullptr,bool reclaim=true); void reclaimWorkbench(); void reclaimFurnace(); J recipes(std::string item,int requested,const J& inv); P facility(std::string kind,const J& params); J route(const J& params); J anchor(const J& params);
   void recoverDigCompatibility();
   P placeFacility(std::string kind,P preferred);
   J explore(const J& params); J enchanting(const J& params);

@@ -101,7 +101,21 @@ J Engine::gather(const J& p,bool wood){
     // job, or perform bag maintenance when its target stack still has room.
     if(sum<target&&!room){inv=tidyMiningInventory(inv);inspect();if(sum<target&&!room)throw Failure("inventory_full","目标物品既无空位也无可叠加空间，已尝试本地清槽");}return sum;
   };
-  int current=total(),mined=0,explored=0;const int initialCount=current;P origin=point(status()["pos"]);std::set<P> rejected,visited{origin};J failures=J::array();long long lastDig=clockms();double perBlock=2000;
+  int current=total(),mined=0,explored=0;const int initialCount=current;P origin=point(status()["pos"]);std::set<P> rejected,visited{origin},oreVisited;J failures=J::array();long long lastDig=clockms();double perBlock=2000;
+  const std::array<P,6> oreFaces={P{1,0,0},P{-1,0,0},P{0,1,0},P{0,-1,0},P{0,0,1},P{0,0,-1}};
+  auto harvestConnectedOre=[&](P seed){
+    const std::string kind=name(block(seed,true));std::queue<P> vein;vein.push(seed);oreVisited.insert(seed);int harvested=0;
+    while(!vein.empty()){
+      P pos=vein.front();vein.pop();auto live=block(pos,true);if(name(live)!=kind||!ends(name(live),"_ore")||!live.value("diggable",true))continue;
+      tool(false,kind);auto feet=point(status()["pos"]);if(!localSearch&&distance(feet,pos)>8.5)approach(pos);harvestOre(pos);harvested++;mined++;
+      std::vector<P> neighbors;for(P face:oreFaces)neighbors.push_back(add(pos,face));observe(neighbors,true);
+      for(P neighbor:neighbors){auto adjacent=block(neighbor);const std::string adjacentName=name(adjacent);if(adjacentName!=kind||oreVisited.count(neighbor)||protectedAt(neighbor))continue;
+        // Finish this exact connected vein before returning to target counting.
+        oreVisited.insert(neighbor);vein.push(neighbor);
+      }
+    }
+    return harvested;
+  };
   progress("gather",{{"currentCount",current},{"targetCount",target},{"workCompleted",0},{"workTotal",std::max(0,target-initialCount)}});
   while(current<target){
     auto s=status();P feet=point(s["pos"]);auto found=api("findBlocks",{{"types",types},{"radius",radius},{"limit",64}});auto blocks=found.value("blocks",J::array());if(!blocks.is_array())throw Failure("protocol_error","带 types 的 find_blocks 必须返回方块列表");
@@ -112,15 +126,13 @@ J Engine::gather(const J& p,bool wood){
       if(localSearch&&attempted++>=6)break;
       auto live=block(pos,true);if(std::find(types.begin(),types.end(),name(live))==types.end()){rejected.insert(pos);continue;}
       if(ends(name(live),"_ore")){
-        tool(false,name(live));
-        if(!localSearch&&distance(feet,pos)>8.5)approach(pos);
-        harvestOre(pos);
+        int veinBlocks=harvestConnectedOre(pos);if(veinBlocks==0){rejected.insert(pos);continue;}
       }else{
         approach(pos,localSearch);
         tool(false,name(live));
         dig(pos,true,false,false);
       }
-      mined++;worked=true;
+      if(!ends(name(live),"_ore"))mined++;worked=true;
       current=total();perBlock=perBlock*.6+(clockms()-lastDig)*.4;lastDig=clockms();
       // Pickup is an API-side action; if the item fell below, visit a verified
       // standing cell beside it rather than declaring block removal success.

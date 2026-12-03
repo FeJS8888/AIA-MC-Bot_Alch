@@ -60,6 +60,20 @@ test("Distribution crafting readiness retains smelting prerequisites without emb
   assert.equal("tree" in result,false);
 });
 
+test("Distribution emits an exact craft decision and never conflates raw copper with iron", () => {
+  const input = base();
+  input.snapshot.inventory.items.push({name:"raw_copper",count:26},{name:"iron_ingot",count:1},{name:"stick",count:4},{name:"crafting_table",count:1},{name:"furnace",count:1});
+  input.activeTask = { actions:[{type:"craft",params:{item:"iron_sword",count:1}}] };
+  input.lastFailure = { action:{type:"craft",params:{item:"iron_sword",count:1}}, error:{code:"missing_ingredients",message:"配方 DAG 从原料到成品仍有缺口；未调用 /craft"} };
+  const decision = buildDistributionContext(input).craftDecisions[0];
+  assert.equal(decision.target,"iron_sword");
+  assert.equal(decision.craftAllowed,false);
+  assert.deepEqual(decision.missing,[{item:"raw_iron",need:1,available:0,missing:1}]);
+  assert.equal(decision.relevantInventory.raw_copper,26);
+  assert.equal(decision.relevantInventory.raw_iron,0);
+  assert.equal(decision.previousAttempt.craftCalled,false);
+});
+
 test("idle Distribution sees nearby lanes and tool wear instead of the last alphabetic lane ids",()=>{
   const input=base();input.snapshot.inventory.items.push({name:"iron_pickaxe",count:1,durability_used:248,slot:38});
   input.nativeState={fishboneRoutes:{a:{laneId:"a",origin:[0,29,0],end:[1,29,0],mainStep:1},y:{laneId:"y",origin:[200,10,0],mainStep:0},z:{laneId:"z",origin:[100,10,0],mainStep:0}},workareas:[{name:"home",entrance:[2,29,0],exit:[3,29,0]}]};

@@ -69,6 +69,39 @@ function craftReadiness(inventory, phase, task, enchanting=false) {
   });
 }
 
+function craftDecisions(inventory, task, lastFailure) {
+  const requests = [];
+  for (const action of task?.actions || []) {
+    const params = action.params || {};
+    if (action.type === "craft" && params.item) requests.push({ item: params.item, count: Number(params.count) || 1 });
+    if (action.type === "workshop" && params.mode === "craft") {
+      for (const entry of params.items || []) if (entry?.item) requests.push({ item: entry.item, count: Number(entry.count) || 1 });
+    }
+  }
+  const counts = new Map();
+  for (const entry of inventory?.items || []) counts.set(entry.name, (counts.get(entry.name) || 0) + Number(entry.count || 0));
+  return requests.slice(0, 5).map(({ item, count }) => {
+    const plan = analyzeCraftingPlan(item, count, inventory);
+    const priorFailure = lastFailure?.error?.code === "missing_ingredients"
+      && (lastFailure.action?.params?.item === item || lastFailure.action?.params?.items?.some(entry => entry.item === item));
+    const processing = new Map();
+    const visit = node => { for (const child of node.children || []) visit(child); if (["craft", "smelt"].includes(node.type)) processing.set(node.item, { item: node.item, kind: node.type, station: node.station }); };
+    visit(plan.tree);
+    return {
+      target: item, requested: count, known: plan.known, craftAllowed: plan.known ? plan.ok : null,
+      missing: plan.missing.map(entry => ({ item: entry.item, need: entry.need, available: entry.available, missing: entry.missing })),
+      processing: [...processing.values()],
+      relevantInventory: Object.fromEntries(["raw_copper", "raw_iron", "copper_ingot", "iron_ingot", "stick"].map(name => [name, counts.get(name) || 0])),
+      previousAttempt: priorFailure ? {
+        code: "missing_ingredients",
+        craftCalled: lastFailure.error?.details?.craftCalled === false || /未调用/i.test(String(lastFailure.error?.message || ""))
+          ? false
+          : lastFailure.error?.details?.craftCalled === true ? true : null
+      } : null
+    };
+  });
+}
+
 /** Select decision inputs; full world, route geometry and recipe DAG stay local. */
 export function buildDistributionContext({ snapshot = {}, strategicPlan, execution = {}, nativeState, queuedTasks = [], scriptCatalog, activeTask, failedTask, continuityMode, continuationProgress, debugHints = [], memory, memoryArchive, lastFailure, inventoryBrief, progressLedger = null }) {
   const summary = summarizeEnvironment(snapshot, "action"), status = summary.status;
@@ -115,7 +148,9 @@ export function buildDistributionContext({ snapshot = {}, strategicPlan, executi
     continuationProgress: continuationProgress ? { laneId: continuationProgress.laneId, phase: continuationProgress.phase, end: continuationProgress.end, hub: continuationProgress.hub, updatedAt: continuationProgress.updatedAt } : null,
     debugHints: debugHints.slice(-5).map(hint => ({ text: text(hint.text, 500), at: hint.at })),
     memory: { facts: relevantMemories(memory, memoryArchive, activeTask, status.position, status.dimension) },
-    recentActionFailure: failure, craftReadiness: craftReadiness(snapshot.inventory, phase.currentIndex, activeTask,/附魔/.test(strategicPlan?.mission||"")),
+    recentActionFailure: failure,
+    craftDecisions: craftDecisions(snapshot.inventory, activeTask, lastFailure),
+    craftReadiness: craftReadiness(snapshot.inventory, phase.currentIndex, activeTask,/附魔/.test(strategicPlan?.mission||"")),
     mission: snapshot.mission ? { goal: snapshot.mission.goal, ready: snapshot.mission.ready, missing: snapshot.mission.missing } : undefined,
     control: { forbiddenActions: miningFocus ? ["build_base", "build_workarea"] : [], discardableItems: ["cobblestone", "cobbled_deepslate", "stone", "deepslate", "andesite", "granite", "diorite", "tuff", "smooth_basalt", "basalt", "blackstone", "calcite", "dirt", "gravel", "sand", "red_sand", "leaf_litter", "wildflowers"], laneSelection: "继续工作使用原laneId；确需新矿道时使用nativeState.nextUnusedLaneId，其他旧编号可能对应远处旧矿道。discard_items仅允许discardableItems内的普通石料泥沙及落叶杂花，红石等矿物保留随身；存取必须明确指定据点箱子，禁止随地放箱存矿。", note: miningFocus ? "当前以深层采钻为主，不为清槽另建基地或工作区，只清理允许的普通石料；存矿须安排返回据点" : "" }
   };

@@ -95,7 +95,14 @@ P Engine::facility(std::string kind,const J& p){
   if(kind=="crafting_table"&&count(inventory(),kind)>0)throw Failure("missing_facility","使用随身工作台就地合成，不探测远处旧基地");
   // Use an already carried station locally before searching distant bases.
   if((kind=="furnace"||(kind=="chest"&&p.value("mode",std::string())=="store"))&&p.value("mode",std::string())!="take"&&count(inventory(),kind)>0){
-    try{return remember(placeFacility(kind,add(feet,{1,0,0})));}
+    try{
+      auto placed=remember(placeFacility(kind,add(feet,{1,0,0})));
+      if(kind=="furnace"){
+        state["temporaryFurnace"]={{"pos",jp(placed)},{"dimension",dimension}};
+        save();
+      }
+      return placed;
+    }
     catch(const Failure&e){if(e.code!="missing_facility_space")throw;}
   }
   std::vector<P> candidates;for(auto& a:state["workareas"])if(a.value("dimension",std::string())==dimension&&a.value("facilities",J::object()).contains(kind))candidates.push_back(point(a["facilities"][kind]));
@@ -118,6 +125,29 @@ void Engine::reclaimWorkbench(){
   bool recovered=count(inventory(),"crafting_table")>before;
   progress("temporary_workbench_cleanup",{{"pos",jp(pos)},{"recovered",recovered}});
   state.erase("temporaryWorkbench");save();
+}
+void Engine::reclaimFurnace(){
+  auto temporary=state.value("temporaryFurnace",J());
+  if(!temporary.is_object()||temporary.value("dimension",std::string())!=dimension)return;
+  P pos=point(temporary["pos"]);
+  // A furnace inside a registered workarea is part of the shelter/base. Keep
+  // it available for later batches instead of treating it as disposable.
+  if(protectedAt(pos)){
+    progress("furnace_reclaim_skipped",{{"pos",jp(pos)}, {"reason","protected_workarea"}});
+    state.erase("temporaryFurnace");save();return;
+  }
+  if(distance(point(status()["pos"]),pos)>4)return;
+  auto current=block(pos,true);
+  if(name(current)!="furnace"){
+    state.erase("temporaryFurnace");save();return;
+  }
+  int before=count(inventory(),"furnace");
+  api("dig",{{"pos",jp(pos)}, {"collect",true}});
+  if(!air(block(pos,true)))throw Failure("temporary_furnace_cleanup_failed","熔炼完成，但临时熔炉尚未挖回",{{"pos",jp(pos)}});
+  if(count(inventory(),"furnace")<=before)collectDrops({{"types",J::array({"furnace"})},{"radius",5}});
+  bool recovered=count(inventory(),"furnace")>before;
+  progress("temporary_furnace_cleanup",{{"pos",jp(pos)}, {"recovered",recovered}});
+  state.erase("temporaryFurnace");save();
 }
 J Engine::craft(std::string item,int requested,J table,bool reclaim){
   auto inv=inventory();J simulated=inv;simulated["items"]=inv.value("items",J::array());simulated.erase("held");simulated.erase("offhand");simulated.erase("armor");std::vector<std::pair<std::string,int>> steps;J missing=J::array();std::set<std::string> active;
@@ -216,7 +246,7 @@ J Engine::workshop(const J& p){
   for(auto a:view.value("sections",J::object()).value("output",J::array()))takeSection("output",name(a),a.value("count",0));
   inv=inventory();
   int remaining=std::max(0,targetOutput-count(inv,output));
-  if(!remaining){batch["complete"]=true;save();return {{"smelted",output},{"received",count(inv,output)-before},{"resumed",resume}};}
+  if(!remaining){batch["complete"]=true;save();reclaimFurnace();return {{"smelted",output},{"received",count(inv,output)-before},{"resumed",resume}};}
   int existing=sectionCount(view,"input",input),loadN=std::max(0,remaining-existing);
   if(count(inv,input)<loadN)throw Failure("missing_ingredients","入炉前原料不足",{{"item",input},{"need",loadN},{"available",count(inv,input)},{"alreadyLoaded",existing}});
   auto burnTicks=[](const std::string& item){if(item=="coal"||item=="charcoal")return 1600;if(item=="coal_block")return 16000;if(item=="stick")return 100;if(ends(item,"_log")||ends(item,"_wood")||ends(item,"_planks"))return 300;return 0;};
@@ -244,6 +274,6 @@ J Engine::workshop(const J& p){
     // burning furnace is still working; do not turn normal ticks into errors.
     progress("smelt",{{"completed",n-remaining},{"total",n},{"remainingMs",remaining*10000},{"pos",jp(pos)}});std::this_thread::sleep_for(std::chrono::seconds(2));
   }
-  batch["complete"]=true;save();return {{"smelted",output},{"received",count(inventory(),output)-before},{"resumed",resume},{"pos",jp(pos)}};
+  batch["complete"]=true;save();reclaimFurnace();return {{"smelted",output},{"received",count(inventory(),output)-before},{"resumed",resume},{"pos",jp(pos)}};
 }
 }
