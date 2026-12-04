@@ -338,10 +338,72 @@ J Engine::fishbone(const J& p){
   }
   P endpoint=saved.contains("lastPos")?point(saved["lastPos"]):mainEnd;if(stopReason=="target_reached")restoreMiningPosition(endpoint);state["anchors"][label+":origin"]={{"pos",jp(origin)},{"dimension",dimension},{"verifiedAt",wallms()}};state["anchors"][label+":end"]={{"pos",jp(mainEnd)},{"dimension",dimension},{"verifiedAt",wallms()}};saved["lastPos"]=jp(endpoint);const bool laneComplete=saved.value("mainFinished",false)&&saved.value("branchHub",branchHub)>mainStep;if(laneComplete)saved["phase"]="complete";save();if(stopReason.empty())stopReason=laneComplete?"lane_complete":"resume_required";return {{"laneId",lane},{"completed",done},{"origin",jp(origin)},{"mainEnd",jp(mainEnd)},{"currentPos",jp(endpoint)},{"oresCollected",oreMined()},{"targetReached",laneComplete},{"stopReason",stopReason},{"route",saved}};
 }
+J Engine::collectSeeds(const J& p){
+  const int initial=count(inventory(),"wheat_seeds");
+  if(initial>0)return {{"seeds",initial},{"grassBroken",0},{"stopReason","seed_already_owned"}};
+  const int maxGrass=std::clamp(p.value("maxGrass",12),1,12);
+  const int radius=std::clamp(p.value("radius",10),1,10);
+  auto found=api("findBlocks",{{"types",J::array({"short_grass","tall_grass"})},{"radius",radius},{"limit",64}});
+  const auto blocks=found.value("blocks",J::array());
+  if(!blocks.is_array())throw Failure("protocol_error","找草接口没有返回方块列表");
+  int broken=0;
+  for(const auto& entry:blocks){
+    if(broken>=maxGrass)break;
+    if(!entry.contains("pos")||!entry["pos"].is_array())continue;
+    const P target=point(entry["pos"]);auto plant=block(target,true);const auto n=name(plant);
+    if(n!="short_grass"&&n!="tall_grass")continue;
+    const auto here=point(status()["pos"]);
+    if(distance(here,target)>4.5)approach(target);
+    if(name(block(target,true))!=n)continue;
+    dig(target,true,false,false);broken++;
+    const int seeds=count(inventory(),"wheat_seeds");
+    progress("seed_grass_broken",{{"pos",jp(target)},{"grassBroken",broken},{"seeds",seeds}});
+    if(seeds>0)return {{"seeds",seeds},{"grassBroken",broken},{"stopReason","seed_acquired"}};
+  }
+  const int seeds=count(inventory(),"wheat_seeds");
+  const auto searchPos=point(status()["pos"]);state["earlyGameSeedSearchAt"]=wallms();state["earlyGameSeedSearchPos"]=jp(searchPos);save();
+  return {{"seeds",seeds},{"grassBroken",broken},{"stopReason",broken?"search_limit":"no_grass_nearby"}};
+}
 J Engine::run(std::string job,const J& p){
   if(!p.is_object())throw Failure("bad_args","脚本参数必须为对象");progress("starting",{{"job",job}});
   if(job=="inventory_brief")return inventoryBrief(p.value("inventory",J::object()));
   if(job=="inspect_state")return state;
+  if(job=="collect_seeds")return collectSeeds(p);
+  if(job=="interact"){
+    const std::string item=p.value("item",std::string());
+    if(item=="wooden_hoe"){
+      if(!p.contains("pos"))throw Failure("bad_args","木锄耕地需要目标坐标");
+      const P soil=point(p["pos"]), above{soil[0],soil[1]+1,soil[2]};
+      const auto liveSoil=block(soil,true), liveAbove=block(above,true);
+      const std::string soilName=name(liveSoil), aboveName=name(liveAbove);
+      static const std::set<std::string> tillable={"grass_block","dirt","coarse_dirt","rooted_dirt"};
+      if(!tillable.count(soilName))throw Failure("invalid_till_target","耕地目标已不是可耕土块",{{"pos",jp(soil)},{"block",soilName}});
+      if(aboveName!="air")throw Failure("covered_till_target","耕地目标上方被方块覆盖，跳过耕地",{{"pos",jp(soil)},{"above",aboveName}});
+      if(state.value("earlyGameTillAttempted",false))throw Failure("till_already_attempted","开局耕地已尝试过一次，拒绝再次耕作",{{"pos",state.value("earlyGameTillPos",J())}});
+      if(count(inventory(),"wooden_hoe")<1)throw Failure("missing_item","背包中没有木锄，跳过耕地");
+      state["earlyGameTillAttempted"]=true;state["earlyGameTillPos"]=jp(soil);save();
+      J request=p;request["x"]=soil[0];request["y"]=soil[1];request["z"]=soil[2];request.erase("pos");
+      J result=api("interact",request);
+      const auto after=block(soil,true);
+      if(name(after)!="farmland")throw Failure("till_not_applied","右键后未确认土块变成耕地",{{"pos",jp(soil)},{"block",name(after)}});
+      state["earlyGameTillDone"]=true;save();
+      return result;
+    }
+    if(item=="wheat_seeds"){
+      if(!p.contains("pos"))throw Failure("bad_args","播种需要耕地坐标");
+      const P soil=point(p["pos"]), above{soil[0],soil[1]+1,soil[2]};
+      const auto liveSoil=block(soil,true), liveAbove=block(above,true);
+      if(name(liveSoil)!="farmland")throw Failure("invalid_plant_target","目标格已不是耕地",{{"pos",jp(soil)},{"block",name(liveSoil)}});
+      if(name(liveAbove)!="air")throw Failure("covered_plant_target","耕地上方被覆盖，跳过播种",{{"pos",jp(soil)},{"above",name(liveAbove)}});
+      if(count(inventory(),"wheat_seeds")<1)throw Failure("missing_item","背包中没有小麦种子");
+      J request=p;request["x"]=soil[0];request["y"]=soil[1];request["z"]=soil[2];request.erase("pos");
+      J result=api("interact",request);
+      if(name(block(above,true))!="wheat")throw Failure("plant_not_applied","右键后未确认耕地上出现小麦",{{"pos",jp(soil)}});
+      state["earlyGameSeedPlanted"]=true;state["earlyGameSeedPos"]=jp(soil);save();
+      return result;
+    }
+    return api("interact",p);
+  }
   if(job=="breathe")return breathe();
   if(job=="record_death"){setDeath(p.value("death",J::object()));return state;}
   // A cancelled tree job must get off its own scaffold before ordinary work

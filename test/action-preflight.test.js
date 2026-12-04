@@ -43,6 +43,27 @@ test("place checks the target and a solid neighbour before calling the API", asy
   assert.equal(placed, 0);
 });
 
+test("wooden hoe interaction checks for exposed soil immediately before tilling", async () => {
+  const calls = [];
+  const api = {
+    getBlock: async ({ pos }) => ({ result: { name: pos[1] === 64 ? "grass_block" : "air" } }),
+    interact: async params => (calls.push(params), { ok: true })
+  };
+  const executor = new ActionExecutor({ api });
+  await executor.enqueue({ type: "interact", params: { pos: [1, 64, 0], item: "wooden_hoe" } }, { attempts: 1 });
+  assert.deepEqual(calls, [{ pos: [1, 64, 0], item: "wooden_hoe" }]);
+
+  const covered = new ActionExecutor({ api: {
+    ...api,
+    getBlock: async ({ pos }) => ({ result: { name: pos[1] === 64 ? "dirt" : "stone" } })
+  } });
+  await assert.rejects(
+    covered.enqueue({ type: "interact", params: { pos: [1, 64, 0], item: "wooden_hoe" } }, { attempts: 1 }),
+    error => error.code === "covered_till_target"
+  );
+  assert.equal(calls.length, 1);
+});
+
 test("ordinary dig also collects nearby exposed ore without opening a tunnel", async () => {
   const dug = [];
   const api = {

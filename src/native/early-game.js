@@ -4,6 +4,38 @@ import { needsSurfaceForWood, surfaceAscentActions } from "./surface-access.js";
 const PICKAXES = ["wooden", "stone", "iron", "diamond", "netherite"];
 const DIRECTIONS = ["x", "-x", "z", "-z"];
 const WOOD_TYPES = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak"];
+const TILLABLE_SOIL = /^(?:grass_block|dirt|coarse_dirt|rooted_dirt)$/;
+
+function spatialSymbolAt(spatial, pos, status) {
+  const origin = spatial?.origin;
+  if (!Array.isArray(origin) || !Array.isArray(status?.pos)
+      || origin.some((value, axis) => value !== Math.floor(status.pos[axis]))
+      || spatial.dimension !== status.dimension
+      || !Number.isFinite(spatial.observedAt) || Date.now() - spatial.observedAt > 30000) return null;
+  const dx = Math.floor(pos[0]) - origin[0], dz = Math.floor(pos[2]) - origin[2];
+  if (Math.abs(dx) + Math.abs(dz) > 2) return null;
+  const slice = spatial.slices?.find(entry => entry.y === Math.floor(pos[1]));
+  return slice?.rows?.[dz + 2]?.[dx + 2] || null;
+}
+
+function findExposedTillableBlock(snapshot) {
+  const spatial = snapshot.spatial;
+  const candidates = Object.entries(snapshot.blocks?.blocks || {})
+    .filter(([name, block]) => TILLABLE_SOIL.test(name) && Array.isArray(block?.nearest)
+      && block.nearest.length === 3 && Number(block.dist) <= 4.5)
+    .sort((a, b) => Number(a[1].dist) - Number(b[1].dist));
+  for (const [name, block] of candidates) {
+    const pos = block.nearest.map(Math.floor);
+    const soilSymbol = spatialSymbolAt(spatial, pos, snapshot.status);
+    const aboveSymbol = spatialSymbolAt(spatial, [pos[0], pos[1] + 1, pos[2]], snapshot.status);
+    if ((soilSymbol && soilSymbol !== "#") || (aboveSymbol && aboveSymbol !== ".")) continue;
+    // Spatial slices can omit a nearby block when the player is below it.
+    // The C++ interact handler performs a fresh block-and-cover check before
+    // sending the single right-click, so unknown observations remain safe.
+    return [name, { ...block, nearest: pos }];
+  }
+  return null;
+}
 
 function orderedCraftActions(plan, inventory) {
   const stock = new Map();
@@ -76,6 +108,7 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   const fuel = (count("coal") + count("charcoal")) * 8 + wood * 1.5 + count("stick") * 0.5;
   const craft = item => ({ type: "craft", params: { item, count: 1 } });
   const workshopCraft = plan => orderedCraftActions(plan, inventory);
+  const tillableBlock = findExposedTillableBlock(snapshot);
   const mine = (types, targetCount, exploreSteps) => ({
     type: "mine_vein", params: { types, targetCount, radius: 9, exploreSteps, localSearch: true }
   });
@@ -88,6 +121,7 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   const stairs = (type, steps) => headings.map(direction => ({ type, params: { direction, steps } }));
   const covered = isCovered(snapshot);
   const [, y] = status.pos;
+  const belowSurface = y < 60 || covered;
   const openAtNight = status.dimension === "overworld" && status.is_day === false && !covered && y >= 45;
   const topUpWood = (target, exploreSteps = 4) => ({ type: "chop_tree", params: { targetCount: target, radius: 32, exploreSteps } });
   const nearbyFacilities = (snapshot.facilities?.blocks || []).filter(block => block.dist <= 8).map(block => block.name);
@@ -110,14 +144,74 @@ export function selectEarlyGameWork(snapshot, nativeState, failedActions = new S
   const woodGatherTask = (exploreSteps = 4) => woodGatherTaskFor(woodPlan, exploreSteps);
   const woodTask = (title, action) => {
     if (!action) return null;
-    if (needsSurfaceForWood(snapshot)) {
-      const ascent = surfaceAscentActions(snapshot, candidate => failedActions.has(JSON.stringify(candidate)));
+    if (needsSurfaceForWood(snapshot) || belowSurface) {
+      const ascent = surfaceAscentActions(snapshot, candidate => failedActions.has(JSON.stringify(candidate)), true);
       if (ascent.length) return { title: "先返回地表，再补充配方所需木料", actions: ascent };
       return null;
     }
     return failedActions.has(JSON.stringify(action)) ? null : { title, actions: [action] };
   };
   const failedWorkshop = plan => workshopCraft(plan).some(action => failedActions.has(JSON.stringify(action)));
+
+  // Opening farm is a single high-priority chain: wooden tools, seed, one
+  // exposed soil tile, then one verified planting. Keep it ahead of stone.
+  if (!ownsPickaxe("wooden")) {
+    if (logs >= 12) {
+      const plan = analyzeCraftingPlan("wooden_pickaxe", 1, planningInventory);
+      const actions = workshopCraft(plan);
+      if (plan.ok && !failedWorkshop(plan)) return { title: "制作木镐", actions };
+      const action = woodGatherTaskFor(plan);
+      if (action) return woodTask("取得木镐配方所需木料", action);
+    } else {
+      const action = topUpWood(12, openAtNight ? 0 : 4);
+      const task = woodTask("取得木镐和木锄所需原木", action);
+      if (task) return task;
+    }
+  }
+  if (tier >= 0 && count("wooden_hoe") === 0) {
+    const hoePlan = analyzeCraftingPlan("wooden_hoe", 1, planningInventory);
+    const actions = workshopCraft(hoePlan);
+    if (hoePlan.ok && !failedWorkshop(hoePlan)) return { title: "制作木锄", actions };
+    if (!hoePlan.ok) {
+      const action = woodGatherTaskFor(hoePlan);
+      if (action) return woodTask("取得木锄配方所需木料", action);
+    }
+  }
+  if (tier >= 0 && count("wooden_hoe") > 0 && !nativeState?.earlyGameSeedPlanted) {
+    if (count("wheat_seeds") === 0) {
+      const action = { type: "collect_seeds", params: { radius: 10, maxGrass: 12 } };
+      const previousPosition = nativeState?.earlyGameSeedSearchPos;
+      const sameSearchArea = Array.isArray(previousPosition) && previousPosition.length === 3
+        && Math.hypot(status.pos[0] - previousPosition[0], status.pos[2] - previousPosition[2]) <= 6;
+      const coolingDown = sameSearchArea && Date.now() - Number(nativeState?.earlyGameSeedSearchAt || 0) < 60000;
+      if (!coolingDown && !belowSurface && !failedActions.has(JSON.stringify(action))) return { title: "挖草收集小麦种子", actions: [action] };
+      if (belowSurface) {
+        const actions = surfaceAscentActions(snapshot, candidate => failedActions.has(JSON.stringify(candidate)), true);
+        if (actions.length) return { title: "收种前返回地表", actions };
+      }
+    } else if (nativeState?.earlyGameTillDone) {
+      const pos = nativeState.earlyGameTillPos;
+      if (Array.isArray(pos) && pos.length === 3) {
+        const horizontalDistance = Math.hypot(status.pos[0] - (pos[0] + 0.5), status.pos[2] - (pos[2] + 0.5));
+        if (horizontalDistance > 4.5 || Math.abs(status.pos[1] - (pos[1] + 1)) > 3) {
+          const action = { type: "move_to", params: { target: [pos[0] + 2, pos[1] + 1, pos[2]], construct: false } };
+          return failedActions.has(JSON.stringify(action)) ? null : { title: "返回旧耕地播种", actions: [action] };
+        }
+        const action = { type: "interact", params: { pos, item: "wheat_seeds" } };
+        if (!failedActions.has(JSON.stringify(action))) return { title: "在耕地种下小麦种子", actions: [action] };
+      }
+    } else if (nativeState?.earlyGameTillAttempted) {
+      // A prior right-click may have reached the server before its response
+      // was lost. Never issue a second hoe click for another tile.
+      return null;
+    } else if (tillableBlock) {
+      const action = { type: "interact", params: { pos: tillableBlock[1].nearest, item: "wooden_hoe" } };
+      if (!failedActions.has(JSON.stringify(action))) return { title: "耕一格表层土", actions: [action] };
+    } else if (needsSurfaceForWood(snapshot) || belowSurface) {
+      const actions = surfaceAscentActions(snapshot, candidate => failedActions.has(JSON.stringify(candidate)), true);
+      if (actions.length) return { title: "耕地前返回地表", actions };
+    }
+  }
 
   if (tier >= 2) {
     if (openAtNight) return choose("夜间转入地下作业", ...stairs("staircase_down", 4));

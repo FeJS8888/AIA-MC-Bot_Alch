@@ -34,7 +34,31 @@ J Engine::collectDrops(const J& p){
     }
     return false;
   };
-  int cuts=0;
+  int cuts=0, constructionAttempts=0;
+  const int maxConstructionAttempts=4;
+  const auto recoverableNavigationFailure=[](const std::string& code){
+    return std::set<std::string>{"path_not_found","navigation_failed","unreachable","no_path","stalled","unsafe_navigation","no_progress","open_space_ahead","unsafe_excavation","falling_block_risk","protected_workarea","missing_tool","insufficient_tool_tier","missing_item","no_headroom","no_support","place_failed","occupied","place_not_applied"}.count(code)>0;
+  };
+  const auto constructiveApproach=[&](P drop){
+    if(constructionAttempts>=maxConstructionAttempts)return false;
+    ++constructionAttempts;
+    std::vector<P> candidates{drop};
+    if(!openAccess)for(auto d:dirs)candidates.push_back(add(drop,d));
+    for(P q:candidates){
+      if(distance(point(status()["pos"]),q)>12.5)continue;
+      try{
+        progress("pickup_access_recovery",{{"target",jp(drop)}, {"route",jp(q)}, {"attempt",constructionAttempts}});
+        navigate(q,true);
+        if(stand(q)){
+          rawMove(q);
+          return true;
+        }
+      }catch(const Failure&e){
+        if(!recoverableNavigationFailure(e.code))throw;
+      }
+    }
+    return false;
+  };
   for(P drop:drops){
     status();
     bool reached=walkToDrop(drop);
@@ -69,6 +93,10 @@ J Engine::collectDrops(const J& p){
         }
       }
     }
+    // A direct approach can fail for ordinary drops too. Give the bounded
+    // construction path one chance to clear safe terrain or place support,
+    // then retry the same drop instead of discarding it immediately.
+    if(!reached&&constructiveApproach(drop))reached=walkToDrop(drop);
     if(!reached)skipped++;
     if(openAccess&&sum(inventory())>before)break;
   }

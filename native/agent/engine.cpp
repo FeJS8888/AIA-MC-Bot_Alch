@@ -152,7 +152,8 @@ void Engine::sweepVisibleOres(P around,std::vector<P>* harvested,int limit,bool 
 void Engine::dig(P p,bool collect,bool workarea,bool sweep){
   if(protectedAt(p)&&!doorwayRepairs.count(p))throw Failure("protected_workarea","工作区禁止挖掘",{{"pos",jp(p)}});
   std::vector<P> checks{p,add(p,{0,1,0})};for(auto v:dirs)checks.push_back(add(p,v));observe(checks,true);auto b=block(p);if(air(b))return;
-  if(name(b).empty()||important(b)||liquid(b)||!b.value("diggable",true)||(!terrain(b)&&name(b)!="obsidian"&&name(b)!="sugar_cane"&&!ends(name(b),"_log")&&!ends(name(b),"_stem")&&!ends(name(b),"_leaves")))throw Failure("unsafe_excavation","拒绝未知、重要或危险方块",{{"block",b},{"pos",jp(p)}});
+  const auto blockName=name(b);const bool grassPlant=blockName=="short_grass"||blockName=="tall_grass"||blockName=="grass";
+  if(name(b).empty()||important(b)||liquid(b)||!b.value("diggable",true)||(!terrain(b)&&!grassPlant&&name(b)!="obsidian"&&name(b)!="sugar_cane"&&!ends(name(b),"_log")&&!ends(name(b),"_stem")&&!ends(name(b),"_leaves")))throw Failure("unsafe_excavation","拒绝未知、重要或危险方块",{{"block",b},{"pos",jp(p)}});
   P roof=add(p,{0,1,0});auto above=block(roof);
   if(falling(above)){
     // Plan the whole reachable loose stack before touching its support.

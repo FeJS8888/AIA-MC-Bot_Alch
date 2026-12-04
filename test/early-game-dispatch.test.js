@@ -12,24 +12,51 @@ function snapshot(stock = {}, status = {}, covered = false) {
   };
 }
 
+function addSoilObservation(observed, soilPos, above = ".") {
+  const origin = observed.status.pos.map(Math.floor);
+  const dx = soilPos[0] - origin[0], dz = soilPos[2] - origin[2];
+  const row = dz + 2, column = dx + 2;
+  const makeRows = symbol => Array.from({ length: 5 }, (_, z) =>
+    Array.from({ length: 5 }, (_, x) => x === 2 && z === 2 ? "@" : symbol).join("")
+  );
+  const soilRows = makeRows("?");
+  const soilChars = soilRows[row].split(""); soilChars[column] = "#"; soilRows[row] = soilChars.join("");
+  const aboveRows = makeRows("?");
+  const aboveChars = aboveRows[row].split(""); aboveChars[column] = above; aboveRows[row] = aboveChars.join("");
+  observed.spatial = {
+    origin,
+    dimension: observed.status.dimension,
+    observedAt: Date.now(),
+    slices: [
+      { y: soilPos[1], rows: soilRows },
+      { y: soilPos[1] + 1, rows: aboveRows }
+    ]
+  };
+  return observed;
+}
+
 test("the local opening progresses from empty inventory to an iron pickaxe", () => {
   const stages = [
     [{}, "chop_tree"],
     [{ oak_log: 3 }, "chop_tree"],
     [{ oak_log: 12 }, "wooden_pickaxe"],
-    [{ wooden_pickaxe: 1, stick: 2 }, "mine_vein"],
-    [{ wooden_pickaxe: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, "stone_pickaxe"],
-    [{ stone_pickaxe: 1 }, "mine_vein"],
-    [{ stone_pickaxe: 1, raw_iron: 3, cobblestone: 8 }, "furnace"],
-    [{ stone_pickaxe: 1, raw_iron: 3, furnace: 1, charcoal: 1 }, "raw_iron"],
-    [{ stone_pickaxe: 1, iron_ingot: 3, stick: 2, crafting_table: 1 }, "iron_pickaxe"]
+    [{ wooden_pickaxe: 1, stick: 2 }, "chop_tree"],
+    [{ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, "stone_pickaxe"],
+    [{ stone_pickaxe: 1, wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 }, "mine_vein"],
+    [{ stone_pickaxe: 1, wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, raw_iron: 3, cobblestone: 8 }, "furnace"],
+    [{ stone_pickaxe: 1, wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, raw_iron: 3, furnace: 1, charcoal: 1 }, "raw_iron"],
+    [{ stone_pickaxe: 1, wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, iron_ingot: 3, stick: 2, crafting_table: 1 }, "iron_pickaxe"]
   ];
   for (const [inventory, expected] of stages) {
-    const action = selectEarlyGameWork(snapshot(inventory)).actions[0];
+    const action = selectEarlyGameWork(snapshot(inventory), { earlyGameTillDone: true, earlyGameSeedPlanted: true }).actions[0];
     const actual = action.type === "workshop" && action.params.items ? action.params.items.at(-1).item : action.params.item || action.type;
     assert.equal(actual, expected);
   }
-  assert.equal(selectEarlyGameWork(snapshot({ iron_pickaxe: 1 })), null);
+  const ironOnly = selectEarlyGameWork(snapshot({ iron_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 }), { earlyGameTillDone: true, earlyGameSeedPlanted: true });
+  assert.equal(ironOnly.actions[0].type, "chop_tree");
+  const woodenFirst = selectEarlyGameWork(snapshot({ stone_pickaxe: 1, oak_log: 12 }));
+  assert.equal(woodenFirst.title, "制作木镐");
+  assert.equal(woodenFirst.actions[0].params.items.at(-1).item, "wooden_pickaxe");
 });
 
 test("opening craft dispatches recipe products in DAG dependency order after gathering twelve logs", () => {
@@ -86,16 +113,129 @@ test("the local opening returns to tree-gathering height before requesting logs 
   ]);
 });
 
+test("after wood tools and seed collection, the opening prioritizes one hoe till over stone tools", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, oak_planks: 4, stick: 2, crafting_table: 1 });
+  observed.blocks = { blocks: { grass_block: { nearest: [1, 79, 0], dist: 1 } } };
+  addSoilObservation(observed, [1, 79, 0]);
+  const task = selectEarlyGameWork(observed);
+  assert.equal(task.title, "耕一格表层土");
+  assert.deepEqual(task.actions[0], {
+    type: "interact", params: { pos: [1, 79, 0], item: "wooden_hoe" }
+  });
+  assert.equal(task.actions.filter(action => action.type === "interact").length, 1);
+});
+
+test("the opening mines nearby grass for seeds before tilling or planting", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, oak_planks: 4, stick: 2, crafting_table: 1 });
+  observed.blocks = { blocks: {
+    short_grass: { nearest: [1, 80, 0], dist: 1 },
+    grass_block: { nearest: [1, 79, 0], dist: 1 }
+  } };
+  addSoilObservation(observed, [1, 79, 0]);
+  const task = selectEarlyGameWork(observed);
+  assert.equal(task.title, "挖草收集小麦种子");
+  assert.deepEqual(task.actions[0], { type: "collect_seeds", params: { radius: 10, maxGrass: 12 } });
+});
+
+test("surface seed search runs even when grass is missing from the resource summary", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1 });
+  const task = selectEarlyGameWork(observed);
+  assert.equal(task.title, "挖草收集小麦种子");
+  const cooling = selectEarlyGameWork(observed, {
+    earlyGameSeedSearchAt: Date.now(), earlyGameSeedSearchPos: [0, 80, 0]
+  });
+  assert.notEqual(cooling?.title, "挖草收集小麦种子");
+});
+
+test("after the single till is confirmed, the opening plants seeds at that same position", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 });
+  const task = selectEarlyGameWork(observed, { earlyGameTillDone: true, earlyGameTillPos: [2, 79, 0] });
+  assert.equal(task.title, "在耕地种下小麦种子");
+  assert.deepEqual(task.actions[0], { type: "interact", params: { pos: [2, 79, 0], item: "wheat_seeds" } });
+});
+
+test("the opening returns to the recorded tilled tile before planting when it is far away", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 }, { pos: [518.5, 72, 151.5] });
+  const task = selectEarlyGameWork(observed, { earlyGameTillDone: true, earlyGameTillPos: [843, 68, 400] });
+  assert.equal(task.title, "返回旧耕地播种");
+  assert.deepEqual(task.actions[0], { type: "move_to", params: { target: [845, 69, 400], construct: false } });
+});
+
+test("the hoe task rejects known covered soil and defers unknown geometry to the native preflight", () => {
+  const covered = snapshot({ wooden_pickaxe: 1, oak_planks: 4, stick: 2, crafting_table: 1 });
+  covered.blocks = { blocks: { grass_block: { nearest: [1, 79, 0], dist: 1 } } };
+  addSoilObservation(covered, [1, 79, 0], "#");
+  assert.equal(selectEarlyGameWork(covered).title, "制作木锄");
+
+  const unknown = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, oak_planks: 4, stick: 2, crafting_table: 1 });
+  unknown.blocks = { blocks: { grass_block: { nearest: [1, 79, 0], dist: 1 } } };
+  assert.equal(selectEarlyGameWork(unknown).title, "耕一格表层土");
+});
+
+test("the opening does not till a second time when it already owns a wooden hoe", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, oak_planks: 4, stick: 2, crafting_table: 1 });
+  observed.blocks = { blocks: { grass_block: { nearest: [1, 79, 0], dist: 1 } } };
+  addSoilObservation(observed, [1, 79, 0]);
+  const task = selectEarlyGameWork(observed, { earlyGameTillDone: true });
+  assert.equal(task.title, "取得石镐石料");
+  assert.equal(task.actions.some(action => action.type === "interact"), false);
+});
+
+test("the opening skips hoe tilling when no suitable soil is nearby", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, oak_planks: 4, stick: 2, crafting_table: 1 });
+  observed.blocks = { blocks: { grass_block: { nearest: [8, 79, 0], dist: 8 } } };
+  assert.equal(selectEarlyGameWork(observed).title, "制作木锄");
+});
+
+test("the one-time till returns underground workers to the surface before stone progression", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, stone_pickaxe: 1, cobblestone: 12 }, { pos: [0.5, 25, 0.5] });
+  observed.spatial = { ownColumn: Array.from({ length: 6 }, () => ({ name: "stone" })) };
+  const task = selectEarlyGameWork(observed);
+  assert.equal(task.title, "耕地前返回地表");
+  assert.equal(task.actions[0].type, "staircase_up");
+  assert.equal(task.actions.some(action => action.type === "interact"), false);
+});
+
+test("a bounded ascent that stops below surface level continues before stone work", () => {
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 }, { pos: [0.5, 49, 0.5] });
+  const task = selectEarlyGameWork(observed);
+  assert.equal(task.title, "耕地前返回地表");
+  assert.equal(task.actions[0].type, "staircase_up");
+});
+
+test("the distribution accepts the local hoe task's interact action", async () => {
+  const eventBus = new EventBus();
+  const dispatch = new NativeDistribution({ eventBus, earlyGame: true, provider: {}, filePath: null });
+  dispatch.warningBlocked = { key: "old mining failure" };
+  dispatch.lastFailure = { action: { type: "mine_vein" }, error: { code: "resource_unavailable" } };
+  dispatch.continuingTask = { id: "old-stone-task", actions: [{ type: "mine_vein" }] };
+  dispatch.resumeExact = true;
+  const observed = snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, oak_planks: 4, stick: 2, crafting_table: 1 });
+  observed.blocks = { blocks: { grass_block: { nearest: [1, 79, 0], dist: 1 } } };
+  addSoilObservation(observed, [1, 79, 0]);
+  const plan = await dispatch.replan(observed, { nextTask: true });
+  assert.equal(plan.tasks[0].title, "耕一格表层土");
+  assert.equal(plan.tasks[0].actions[0].type, "interact");
+});
+
+test("a warning hold still allows bounded opening wood recovery after a death", async () => {
+  const dispatch = new NativeDistribution({ eventBus: new EventBus(), earlyGame: true, provider: {}, filePath: null });
+  dispatch.warningBlocked = { key: "stale failure" };
+  const plan = await dispatch.replan(snapshot());
+  assert.equal(plan.tasks[0].actions[0].type, "chop_tree");
+  assert.equal(plan.tasks[0].actions[0].params.targetCount, 12);
+});
+
 test("night above Y=40 uses actual overhead cover before requesting descent", () => {
-  const stock = { stone_pickaxe: 1 };
-  assert.equal(selectEarlyGameWork(snapshot(stock, { is_day: false }, true)).actions[0].type, "mine_vein");
-  assert.equal(selectEarlyGameWork(snapshot(stock, { is_day: false })).actions[0].type, "staircase_down");
+  const stock = { stone_pickaxe: 1, wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 };
+  const done = { earlyGameTillDone: true, earlyGameSeedPlanted: true };
+  assert.equal(selectEarlyGameWork(snapshot(stock, { is_day: false }, true), done).actions[0].type, "mine_vein");
+  assert.equal(selectEarlyGameWork(snapshot(stock, { is_day: false }), done).actions[0].type, "staircase_down");
 });
 
 test("after tool loss, use spare materials to replace the pickaxe before mining", () => {
   const stock = { crafting_table: 1, iron_ingot: 3, stick: 2 };
-  assert.equal(selectEarlyGameWork(snapshot(stock)).actions[0].type, "workshop");
-  assert.equal(selectEarlyGameWork(snapshot(stock)).actions[0].params.items[0].item, "iron_pickaxe");
+  assert.equal(selectEarlyGameWork(snapshot(stock)).actions[0].type, "chop_tree");
   const empty = snapshot({}, { is_day: false, nearest_hostile: { dist: 2 } });
   assert.equal(selectEarlyGameWork(empty).actions[0].type, "chop_tree");
 });
@@ -111,7 +251,7 @@ test("a nighttime opening crafts the next pickaxe as soon as its materials are r
   assert.equal(partial.params.targetCount, 12);
   assert.equal(partial.params.exploreSteps, 0);
 
-  const stone = selectEarlyGameWork(snapshot({ wooden_pickaxe: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, night)).actions[0];
+  const stone = selectEarlyGameWork(snapshot({ wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1, cobblestone: 3, stick: 2, crafting_table: 1 }, night), { earlyGameTillDone: true, earlyGameSeedPlanted: true }).actions[0];
   assert.equal(stone.type, "workshop");
   assert.equal(stone.params.items[0].item, "stone_pickaxe");
 });
@@ -131,10 +271,11 @@ test("a failed local search chooses a bounded iron descent even when the model i
   const eventBus = new EventBus();
   const dispatch = new NativeDistribution({ eventBus, earlyGame: true, provider: {}, filePath: null });
   dispatch.modelBlocked = { code: "llm_budget_exhausted" };
-  const observed = snapshot({ stone_pickaxe: 1 });
-  const [task] = (await dispatch.replan(observed)).tasks;
+  const observed = snapshot({ stone_pickaxe: 1, wooden_pickaxe: 1, wooden_hoe: 1, wheat_seeds: 1 });
+  dispatch.executorNativeState = { earlyGameTillDone: true, earlyGameSeedPlanted: true };
+  const [task] = (await dispatch.replan(observed, { nativeState: dispatch.executorNativeState })).tasks;
   eventBus.emit("action-warning", { action: task.actions[0], taskId: task.id, task, warning: { code: "resource_unavailable" } });
-  const [alternate] = (await dispatch.replan(observed, { repair: true })).tasks;
+  const [alternate] = (await dispatch.replan(observed, { repair: true, nativeState: dispatch.executorNativeState })).tasks;
   assert.equal(alternate.actions[0].type, "staircase_down");
   assert.equal(alternate.actions[0].params.ironTarget, 3);
 
@@ -143,6 +284,6 @@ test("a failed local search chooses a bounded iron descent even when the model i
   eventBus.emit("action-start", { task: alternate, action });
   action.params.steps = 2;
   eventBus.emit("action-warning", { action, taskId: alternate.id, task: alternate, warning: { code: "path_not_found" } });
-  const [recovery] = (await dispatch.replan(observed, { repair: true })).tasks;
+  const [recovery] = (await dispatch.replan(observed, { repair: true, nativeState: dispatch.executorNativeState })).tasks;
   assert.notEqual(recovery.actions[0].params.direction, failedDirection);
 });

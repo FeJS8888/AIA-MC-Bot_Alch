@@ -332,6 +332,36 @@ test("drop collection tries another supported position after a local movement fa
   });
 });
 
+test("drop collection clears a safe obstruction and retries the same drop", async () => {
+  let pos = [0.5, 64, 0.5], iron = 0, dug = false, digCalls = 0;
+  await fixture({ async request(url, { body = {} } = {}) {
+    if (url === "/status") return { ok: true, result: { alive: true, ready: true, health: 20, pos, dimension: "overworld" } };
+    if (url === "/inventory") return { ok: true, result: { items: [{ name: "raw_iron", count: iron }, { name: "cobblestone", count: 8 }, { name: "stone_pickaxe", count: 1 }], empty_slots: 30 } };
+    if (url === "/get_entities") return { ok: true, result: { entities: [{ name: "item", item: "raw_ironx3", pos: [3.2, 64.1, 0.5] }] } };
+    if (url === "/get_block") {
+      const [x, y, z] = body.pos;
+      if (y < 64) return { ok: true, result: { name: "stone" } };
+      if (x === 1 && y === 64 && z === 0) return { ok: true, result: { name: dug ? "air" : "dirt", diggable: true } };
+      return { ok: true, result: { name: "air" } };
+    }
+    if (url === "/find_blocks") return { ok: true, result: { blocks: [] } };
+    if (url === "/move_to") {
+      if (!dug && body.x >= 2.5) return { ok: false, error: { code: "path_not_found", message: "blocked" } };
+      pos = [body.x, body.y, body.z];
+      if (body.x >= 3.0) iron = 3;
+      return { ok: true, result: { pos } };
+    }
+    if (url === "/equip") return { ok: true, result: {} };
+    if (url === "/dig") { dug = true; digCalls++; return { ok: true, result: {} }; }
+    throw new Error(`unexpected ${url}`);
+  } }, async bridge => {
+    const outcome = await bridge.run("collect_drops", { types: ["raw_iron"], radius: 6 }).promise;
+    assert.equal(outcome.result.gained, 3);
+    assert.equal(outcome.result.skipped, 0);
+    assert.ok(digCalls >= 1, "pickup recovery should clear the safe obstruction");
+  }, { apiBehavior: { autoTool: true } });
+});
+
 test("workstation approach tries another side after its closest standing cell is unreachable", async () => {
   let pos = [0.5, 64, 0.5], chest = 0;const moves = [];
   const cells = new Set(["0,64,0", "7,64,0", "8,64,1"]);

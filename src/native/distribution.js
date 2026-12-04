@@ -24,6 +24,7 @@ export const SCRIPT_CATALOG = {
   build_enchanting_area: { bookshelves: 15, optional: true, maxRuntimeMs: 180000 },
   enchant_equipment: { minLevel: 30, optional: true, maxRuntimeMs: 180000 },
   chop_tree: { targetCount: 32, radius: 24, exploreSteps: 6 },
+  collect_seeds: { radius: 10, maxGrass: 12, note: "有界挖掘附近短草/高草，获得小麦种子后停止" },
   mine_vein: { types: ["iron_ore", "deepslate_iron_ore"], targetCount: 16, note: "targetCount按掉落物背包总数计算；不要只为向上挖掘采集垫脚石" },
   collect_drops: { types: ["raw_iron"], radius: 6 },
   fishbone_mine: { laneId: "1", stopWhen: ["lane_complete", "danger", "no_tool", "inventory_full"] },
@@ -33,6 +34,7 @@ export const SCRIPT_CATALOG = {
   pillar: { height: 3, material: "cobblestone" }, place: { item: "furnace", pos: [0, 64, 0] }, build_workarea: { direction: "z", name: "家" },
   build_base: { name: "临时基地", material: "cobblestone", width: 5, depth: 5, wallHeight: 3 },
   build_house: { name: "小家", material: "cobblestone", width: 7, depth: 7, wallHeight: 3, style: "cottage", note: "C++断点施工：窗洞、可选玻璃窗、屋脊；材料不足只警告并保留现场" },
+  interact: { pos: [0, 64, 0], item: "wooden_hoe" },
   workshop: { mode: "craft|smelt|store|take", items: [{ item: "stick", count: 8 }] },
   discard_items: { items: [{ item: "cobbled_deepslate", count: 64 }] },
   craft: { item: "crafting_table", count: 1 }, equip: { item: "iron_sword", slot: "hand" },
@@ -171,6 +173,17 @@ export class NativeDistribution {
       return { tasks: [], rationale: "角色当前由生存或重生流程接管，等待可执行状态", noThink: true };
     }
     if (this.running) return this.running;
+    if (this.earlyGame) {
+      const pendingTill = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()));
+      if (pendingTill?.openingFarm || pendingTill?.actions?.some(action => action.type === "staircase_up") || ["制作木镐", "制作木锄", "取得木锄配方所需木料", "取得木镐配方所需木料", "取得木镐和木锄所需原木", "挖草收集小麦种子", "收种前返回地表", "耕一格表层土", "返回旧耕地播种", "在耕地种下小麦种子", "耕地前返回地表"].includes(pendingTill?.title)) {
+        const plan = normalizeNativePlan({ rationale: pendingTill.title, priorities: [pendingTill.title], tasks: [{ ...pendingTill, id: "early-game" }] });
+        plan.localPolicy = true;
+        this.currentPlan = plan;
+        this.events.emit("distribution-output", { raw: plan, plan, context: { layer: "distribution", localPolicy: true, priority: "opening-till" } });
+        await this.persist();
+        return plan;
+      }
+    }
     if (!nextTask && !this.resumeExact && this.lastFailure) {
       const now = Date.now();
       for (const [key, until] of this.localFailures) if (until <= now) this.localFailures.delete(key);
@@ -259,10 +272,12 @@ export class NativeDistribution {
       this.workareaRetryAt = 0;
       if (this.lastFailure?.error?.code === "workarea_stalled") this.lastFailure = null;
     }
-    if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation && !this.warningBlocked) {
+    if (this.earlyGame && !nextTask && !hasAuthoritativeContinuation) {
       for (const [key, until] of this.localFailures) if (until <= Date.now()) this.localFailures.delete(key);
       const task = selectEarlyGameWork(snapshot, nativeState, new Set(this.localFailures.keys()));
-      if (task) {
+      const tillPriority = Boolean(task?.openingFarm) || Boolean(task?.actions?.some(action => action.type === "staircase_up")) || Boolean(task && ["制作木镐", "制作木锄", "取得木锄配方所需木料", "取得木镐配方所需木料", "取得木镐和木锄所需原木", "挖草收集小麦种子", "收种前返回地表", "耕一格表层土", "返回旧耕地播种", "在耕地种下小麦种子", "耕地前返回地表"].includes(task.title));
+      const openingRecovery = task?.actions?.some(action => action.type === "chop_tree" || action.type === "staircase_up");
+      if (task && (!this.warningBlocked || tillPriority || openingRecovery)) {
         const plan = normalizeNativePlan({ rationale: task.title, priorities: [task.title], tasks: [{ ...task, id: "early-game" }] });
         plan.localPolicy = true;
         this.currentPlan = plan;

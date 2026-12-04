@@ -2,7 +2,7 @@
 export class NativeTacResponder {
   constructor({executor,events,canRun=()=>true,isAlive=()=>true,onBusy=()=>{},onDecision=()=>{}}) {
     Object.assign(this,{executor,events,canRun,isAlive,onBusy,onDecision});
-    this.busy=false;this.current=null;this.pending=null;this.preempting=null;this.running=null;this.awaitingSafe=false;this.completedKey=null;this.unresolved=null;
+    this.busy=false;this.current=null;this.pending=null;this.preempting=null;this.running=null;this.awaitingSafe=false;this.completedKey=null;this.unresolved=null;this.shoreRetryAt=0;
   }
   priority(decision) {return Number(decision?.priority)||(decision?.kind==="combat"?30:80);}
   decisionKey(decision) {
@@ -16,6 +16,7 @@ export class NativeTacResponder {
       // Only an explicit native safe assessment can release a failed rescue.
       // Missing/unready observations are not evidence that protection worked.
       if(!this.busy&&this.awaitingSafe&&decision.safe===true&&this.isAlive()){
+        this.shoreRetryAt=0;
         if(this.unresolved){
           const {decision:retry}=this.unresolved;
           this.unresolved=null;
@@ -26,6 +27,9 @@ export class NativeTacResponder {
       }
       return;
     }
+    // A blocked but breathing swimmer stays protected. Never delay drowning
+    // or another higher-priority observation behind a shoreline retry.
+    if(decision.kind==="water_exit"&&Date.now()<this.shoreRetryAt)return;
     if(this.awaitingSafe&&this.unresolved&&Date.now()<this.unresolved.retryAt
       &&decision.kind===this.unresolved.decision.kind
       &&decision.params?.entity_id===this.unresolved.decision.params?.entity_id)return;
@@ -54,6 +58,8 @@ export class NativeTacResponder {
         if(this.preempting){await this.preempting;this.preempting=null;}
         const failure=completion?.error||completion?.warning||completion?.outcome?.result?.warning;
         const unresolved=completion?.outcome?.result?.stopReason==="protection_unresolved";
+        if(failure?.code==="no_shore_route")this.shoreRetryAt=Date.now()+5000;
+        else if(!failure)this.shoreRetryAt=0;
         if((failure||unresolved)&&!(completion?.error?.code==="cancelled"&&this.pending)){
           this.completedKey=null;
           this.unresolved=unresolved?{decision:active,retryAt:Date.now()+5000}:null;

@@ -43,6 +43,24 @@ test('after a failed protection, the next same-priority native danger can retry 
   const next=f.responder.submit(danger);await tick();assert.equal(f.calls.filter(c=>c[0]==='survive').length,2);assert.equal(f.calls.some(c=>c[0]==='resume'),false);
   f.finish();await next;assert.equal(f.calls.filter(c=>c[0]==='resume').length,1);
 });
+test('blocked shore exit backs off without delaying drowning or resuming work',async()=>{
+  const f=fixture(),water={urgent:true,kind:'water_exit',priority:85};
+  const first=f.responder.submit(water);await tick();f.finish({error:{code:'no_shore_route'}});await first;
+  assert.equal(f.responder.submit(water),undefined);assert.equal(f.calls.filter(c=>c[0]==='survive').length,1);
+  assert.equal(f.calls.some(c=>c[0]==='resume'),false);
+  const urgent=f.responder.submit({urgent:true,kind:'drowning',priority:95});await tick();assert.deepEqual(f.calls.at(-1),['survive','drowning']);
+  f.finish();await urgent;
+});
+test('blocked shore retries after five seconds; confirmed safe ground ends the wait',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:10000});
+  const f=fixture(),water={urgent:true,kind:'water_exit',priority:85};
+  const first=f.responder.submit(water);await tick();f.finish({error:{code:'no_shore_route'}});await first;
+  t.mock.timers.tick(4999);assert.equal(f.responder.submit(water),undefined);
+  t.mock.timers.tick(1);const retry=f.responder.submit(water);await tick();assert.equal(f.calls.filter(c=>c[0]==='survive').length,2);
+  f.finish({error:{code:'no_shore_route'}});await retry;
+  f.responder.submit({urgent:false,safe:true});assert.deepEqual(f.calls.at(-1),['resume']);
+  const next=f.responder.submit(water);await tick();assert.equal(f.calls.filter(c=>c[0]==='survive').length,3);f.finish();await next;
+});
 
 test('an unresolved protection pauses repeated identical danger but releases after an explicit safe snapshot',async()=>{
   const f=fixture(),danger={urgent:true,kind:'creeper',priority:78,params:{kind:'creeper',entity_id:8}};

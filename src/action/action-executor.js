@@ -14,6 +14,7 @@ const API_METHODS = {
 const QUICK_ACTION_TIMEOUTS = { craft: 10000, equip: 10000, posture: 5000, window_view: 10000, window_act: 10000 };
 const COMMON_BLOCK_BUDGET = { stone: 12, cobblestone: 12, deepslate: 12, cobbled_deepslate: 12, andesite: 8, diorite: 8, granite: 8, tuff: 8 };
 const SKILL_ACTIONS = new Set(["jump_attack", "navigation_recover", "bridge_to", "ladder_climb", "staircase_down", "staircase_up", "route_navigate", "flatten_area", "chop_tree", "mine_vein", "fishbone_mine"]);
+const TILLABLE_SOIL = /^(?:grass_block|dirt|coarse_dirt|rooted_dirt)$/;
 export const LONG_WORK_ACTIONS = new Set(["chop_tree", "mine_vein", "fishbone_mine"]);
 const cleanItemName = value => String(value || "").trim().replace(/^minecraft:/i, "");
 
@@ -292,8 +293,24 @@ export class ActionExecutor {
       }
     }
     if (action.type === "interact") {
+      const params = action.params || {};
+      if (params.item === "wooden_hoe" && Array.isArray(params.pos)) {
+        if (!this.api.getBlock) throw Object.assign(new Error("耕地前无法确认目标方块及其上方空间"), { code: "unknown_till_target", details: { pos: params.pos } });
+        const [x, y, z] = params.pos.map(Number);
+        const [soilResponse, aboveResponse] = await Promise.all([
+          this.api.getBlock({ pos: [x, y, z] }),
+          this.api.getBlock({ pos: [x, y + 1, z] })
+        ]);
+        const soil = soilResponse?.result, above = aboveResponse?.result;
+        if (!soil?.name || !TILLABLE_SOIL.test(soil.name)) {
+          throw Object.assign(new Error("耕地目标已不是可耕土块"), { code: "invalid_till_target", details: { pos: params.pos, block: soil?.name || null } });
+        }
+        if (above?.name !== "air") {
+          throw Object.assign(new Error("耕地目标上方被方块覆盖，跳过耕地"), { code: "covered_till_target", details: { pos: params.pos, above: above?.name || null } });
+        }
+      }
       try {
-        return await this.api.interact(action.params || {});
+        return await this.api.interact(params);
       } catch (error) {
         if (error.code !== "use_window_api") throw error;
         const params = action.params || {};

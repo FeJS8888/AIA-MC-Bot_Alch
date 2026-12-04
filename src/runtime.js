@@ -74,7 +74,10 @@ export function createRuntime({ config = loadConfig(), api, strategyProvider, ev
         const snapshot = nextTask ? worldModel.latest : await worldModel.refresh({ force: true });
         plan = await distribution.replan(snapshot, { strategicPlan: strategy.currentPlan, execution, queuedTasks: execution.queuedTasks, nativeState: executor.nativeState, nextTask, repair });
       }
-      catch { return null; }
+      catch (error) {
+        eventBus.emit("runtime-warning", { type: "distribution-dispatch", error: { message: error.message, code: error.code } });
+        return null;
+      }
       if (stopped || !active) return null;
       if (epoch !== distributionFailureEpoch) {
         eventBus.emit("distribution-plan-discarded", { planIds: [plan?.planId], reason: "请求期间发生失败、危险或人工提示，旧预测已作废" });

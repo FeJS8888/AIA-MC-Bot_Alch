@@ -64,6 +64,51 @@ test('a solid bank becomes a two-block-high landing and the bot actually climbs 
     assert.equal(out.state.shoreRecovery.landingExcavation.complete,true);assert.ok(w.progress.some(p=>p.phase==='shore_landing_excavated'));assert.equal(w.postures.at(-1).jump,false);
   });
 });
+for(const [label,options] of [['high stone bank without a pick',{bankHeight:68}],['mapped dry bank but movement is stalled',{needsStep:true}],['bank initially out of placement range',{bankHeight:68,shoreX:5}]])test('a verified foothold gets the swimmer out: '+label,async()=>{
+  const w=shoreWorld({shoreX:2,materials:3,...options});await scenario(w,async b=>{
+    const out=await b.run('survive',{kind:'water_exit'},{onProgress:p=>w.progress.push(p)}).promise;
+    assert.equal(out.result.survival.onLand,true);assert.ok(w.grounded());assert.equal(w.water(),false);
+    assert.equal(w.places.length,1);assert.equal(w.block(w.places[0]),'cobblestone');
+    assert.deepEqual(w.pos.map(Math.floor),w.places[0].map((v,i)=>v+(i===1?1:0)));
+    const phases=w.progress.map(p=>p.phase);assert.ok(phases.includes('shore_step_placed'));assert.ok(phases.indexOf('shore_reached')>phases.indexOf('shore_step_placed'));
+    if(options.needsStep)assert.ok(phases.indexOf('shore_swim')<phases.indexOf('shore_step_placed'));
+  });
+});
+test('an ordinary bank consumes no building blocks',async()=>{
+  const w=shoreWorld({materials:3});await scenario(w,async b=>{await b.run('survive',{kind:'water_exit'}).promise;assert.ok(w.grounded());assert.deepEqual(w.places,[]);});
+});
+test('an unconfirmed bank cut falls back to a verified foothold',async()=>{
+  const w=shoreWorld({shoreX:2,bankHeight:68,materials:2}),request=w.api.request.bind(w.api);let rejected=0;
+  w.api.request=async(url,options)=>{
+    if(url==='/inventory')return {ok:true,result:{items:[{name:'stone_pickaxe',count:1,slot:36},{name:'cobblestone',count:2,slot:37}]}};
+    if(url==='/status'){const s=await request(url,options);s.result.held={name:'stone_pickaxe',slot:36};return s;}
+    if(url==='/dig'){rejected++;return {ok:false,error:{code:'dig_unconfirmed',message:'bank unchanged'}};}
+    return request(url,options);
+  };
+  await scenario(w,async b=>{await b.run('survive',{kind:'water_exit'}).promise;assert.ok(rejected>0);assert.equal(w.places.length,1);assert.ok(w.grounded());});
+});
+test('placing a step without landing is not success and retries share the block budget',async()=>{
+  const w=shoreWorld({shoreX:2,bankHeight:68,materials:8,stuck:true});await scenario(w,async(b,read)=>{
+    for(let i=0;i<2;i++)await assert.rejects(b.run('survive',{kind:'water_exit'}).promise,e=>e.code==='no_shore_route');
+    assert.ok(w.places.length>0&&w.places.length<=2);assert.equal((await read()).shoreRecovery.active,true);assert.equal(w.grounded(),false);
+  });
+});
+test('a place receipt without a world change is not a usable step',async()=>{
+  const w=shoreWorld({shoreX:2,bankHeight:68,materials:2,stuck:true}),request=w.api.request.bind(w.api);let receipts=0;
+  w.api.request=async(url,opts)=>{if(url==='/place'){receipts++;return {ok:true,result:{placed:'cobblestone'}};}return request(url,opts);};
+  await scenario(w,async(b,read)=>{
+    await assert.rejects(b.run('survive',{kind:'water_exit'},{onProgress:p=>w.progress.push(p)}).promise,e=>e.code==='no_shore_route');
+    assert.ok(receipts>0);assert.ok(w.progress.some(p=>p.code==='place_not_applied'));assert.ok(!w.progress.some(p=>p.phase==='shore_step_placed'));
+    assert.equal((await read()).shoreRecovery.active,true);assert.ok(w.water());
+  });
+});
+for(const locallyProtected of [false,true])test('denied shoreline construction remains afloat, not landed: '+locallyProtected,async()=>{
+  const w=shoreWorld({shoreX:2,bankHeight:68,materials:3,stuck:true,denyPlacement:true});await scenario(w,async(b,read)=>{
+    await assert.rejects(b.run('survive',{kind:'water_exit'}).promise,e=>e.code==='no_shore_route');
+    assert.equal((await read()).shoreRecovery.status,'blocked');assert.equal(w.postures.at(-1).jump,true);
+    if(locallyProtected)assert.deepEqual(w.places,[]);else {assert.ok(w.places.length);assert.equal(new Set(w.places.map(q=>q.join(','))).size,w.places.length);}
+  },locallyProtected?{workareas:[{dimension:'overworld',min:[-3,60,-3],max:[3,65,3]}]}:{});
+});
 for(const [label,options]of [['water behind the bank',{leak:'water'}],['lava behind the bank',{leak:'lava'}],['no solid landing floor',{unsupported:true}],['loose roof above the cut',{looseRoof:true}],['no pick for a stone bank',{noTool:true}]])test('bank excavation refuses '+label,async()=>{
   const w=shoreBankWorld(options);await scenario(w,async(b,read)=>{await assert.rejects(b.run('survive',{kind:'water_exit'}).promise,e=>e.code==='no_shore_route');assert.equal(w.digs.length,0);assert.equal((await read()).shoreRecovery.active,true);assert.equal(w.water(),true);});
 });

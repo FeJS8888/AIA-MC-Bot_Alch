@@ -12,10 +12,10 @@ export function needsSurfaceForWood(snapshot) {
   return upperColumn.some(cell => /^(?:stone|deepslate|cobbled_deepslate|cobblestone|dirt|grass_block|granite|andesite|diorite|tuff|netherrack|.*_planks)$/.test(cell.name || ""));
 }
 
-export function surfaceAscentActions(snapshot, blocked = () => false) {
+export function surfaceAscentActions(snapshot, blocked = () => false, force = false) {
   const status = snapshot?.status || snapshot;
   const y = Math.floor(status?.pos?.[1]);
-  if (!Number.isFinite(y) || !needsSurfaceForWood(snapshot)) return [];
+  if (!Number.isFinite(y) || (!force && !needsSurfaceForWood(snapshot))) return [];
 
   const spatial = snapshot.spatial;
   const atObservedOrigin = Array.isArray(spatial?.origin) && spatial.origin.length === 3
