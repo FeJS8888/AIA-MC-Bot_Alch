@@ -208,3 +208,35 @@ test('route failure attacks the scanned threat instead of stopping to build a sh
     assert.ok(out.result.protected===false);
   });
 });
+
+test('monitor holds the first threat across snapshots and reacquires after it leaves',async()=>{
+  const s=snapshot();const skeleton=(id,x)=>({id,name:'skeleton',type:'hostile',pos:[x,64,.5]});
+  const first=skeleton(40,8),second=skeleton(41,10),closer=skeleton(41,6);
+  const frames=[[second,first],[closer,first],[closer]].map(entities=>({...s,entities}));
+  assert.deepEqual((await decisions(frames)).map(d=>d.params.entity_id),[40,40,41]);
+});
+
+test('low-health rescue releases the combat lock before choosing a target after recovery',async()=>{
+  const s=snapshot();const mob=(id,x)=>({id,name:'zombie',type:'hostile',pos:[x,64,.5]});
+  const initial={...s,entities:[mob(40,5.1),mob(41,5.25)]};
+  const next={...s,entities:[mob(40,5.1),mob(41,4.8)]};
+  const frames=[initial,{...next,status:{...s.status,health:5}},next];
+  const result=await decisions(frames);
+  assert.deepEqual(result.map(d=>d.kind),['combat','low_health','combat']);
+  assert.equal(result[0].params.entity_id,40);assert.equal(result[2].params.entity_id,41);
+});
+
+test('when cornered, Tac keeps aiming at the original mob until it leaves',async()=>{
+  const w=escapeWorld({blocked:true,clearAfter:3});let scans=0;
+  const api={async request(url,opts){const res=await w.api.request(url,opts);
+    if(url==='/get_entities'&&res.result.entities.length){
+      const east=zombie(5,[2.5,64,.5]),south=zombie(6,[.5,64,++scans===1?3.5:1.5]);
+      res.result.entities=scans===3?[south]:[south,east];
+    }return res;
+  }};
+  await scenario(api,async b=>{await b.run('survive',{kind:'surrounded'},{onProgress:p=>w.progress.push(p)}).promise;
+    assert.deepEqual(w.progress.filter(p=>p.phase==='protection_fight_no_route').map(p=>p.entityId),[5,5,6]);
+    assert.deepEqual(w.controls.filter(c=>c.hit).map(c=>Math.round(c.yaw*180/Math.PI)),[-90,-90,-180]);
+    assert.ok(w.controls.filter(c=>c.hit).every(c=>Number.isFinite(c.pitch)));
+  });
+});

@@ -2,6 +2,7 @@
 namespace mc {
 static double entityDistance(const J&s,const J&e){if(e.contains("pos")&&s.contains("pos")){double n=0;for(int i=0;i<3;i++)n+=std::pow(e["pos"][i].get<double>()-s["pos"][i].get<double>(),2);return std::sqrt(n);}return e.value("dist",999.0);}
 static bool hostile(const J&s,const J&e,bool confirmed=false){
+  if(!e.contains("id")||!e["id"].is_number_integer()||e.value("id",-1)<0||(e.contains("health")&&e["health"].is_number()&&e["health"]<=0))return false;
   const auto n=name(e);const bool neutral=std::set<std::string>{"enderman","zombified_piglin","piglin","wolf","bee","polar_bear","iron_golem","llama","trader_llama"}.count(n)||(n=="spider"&&s.value("is_day",false));
   if(neutral&&!confirmed&&!e.value("aggressive",false)&&!e.value("angry",false)&&!e.value("confirmed_attacker",false))return false;
   return e.contains("pos")&&(e.value("type",std::string())=="hostile"||e.value("type",std::string())=="monster"||confirmed||e.value("confirmed_attacker",false))&&e.value("visible",true)&&e.value("line_of_sight",true)&&e.value("has_line_of_sight",true);
@@ -10,8 +11,15 @@ static bool threat(const J&s,const J&e,bool confirmed=false){
   const auto n=name(e);const bool ranged=std::set<std::string>{"skeleton","stray","bogged","pillager","illusioner","witch","blaze","ghast"}.count(n);
   return hostile(s,e,confirmed)&&entityDistance(s,e)<=(ranged?12.0:4.8)&&std::abs(e["pos"][1].get<double>()-s["pos"][1].get<double>())<(ranged?4.5:1.8);
 }
+// Filter for actual threats before comparing distances. ID breaks ties when the
+// API rounds positions or changes the order of equally distant entities.
+static bool nearer(const J&s,const J&candidate,const J&best){
+  if(best.is_null())return true;
+  const double d=entityDistance(s,candidate),b=entityDistance(s,best);
+  return d<b||(d==b&&candidate.at("id")<best.at("id"));
+}
 static double bodyHeight(const J&e){if(e.contains("height")&&e["height"].is_number())return std::clamp(e["height"].get<double>(),.2,5.0);auto n=name(e);return n=="spider"?.9:n=="cave_spider"?.5:n=="silverfish"||n=="endermite"?.3:1.8;}
-static J aimAtBody(const J&s,const J&e){
+J aimAtBody(const J&s,const J&e){
   const double dx=e["pos"][0].get<double>()-s["pos"][0].get<double>(),dz=e["pos"][2].get<double>()-s["pos"][2].get<double>();
   const double y=e["pos"][1].get<double>()+bodyHeight(e)*.55,eye=s["pos"][1].get<double>()+s.value("eye_height",1.62);
   return {{"yaw",std::atan2(-dx,-dz)},{"pitch",std::atan2(y-eye,std::hypot(dx,dz))},{"point",J::array({e["pos"][0],y,e["pos"][2]})}};
@@ -21,19 +29,25 @@ static bool sameBlockedGeometry(const J&snap,const J&s,const J&e){
   if(!last.is_object()||last.value("entityId",-1)!=e.value("id",-2)||last.value("stopReason",std::string())!="sight_blocked"||!last.contains("botPos")||!last.contains("targetPos"))return false;
   double bot=0,target=0;for(int i=0;i<3;i++){bot+=std::pow(s["pos"][i].get<double>()-last["botPos"][i].get<double>(),2);target+=std::pow(e["pos"][i].get<double>()-last["targetPos"][i].get<double>(),2);}return bot<.25&&target<.25;
 }
-J assess(const J& snap){
+J assess(const J& snap,int lockedId){
   auto s=snap.value("status",J::object());if(s.is_null()||s.empty())return {{"urgent",false},{"reason","尚无状态"}};
   if(!s.value("alive",false))return {{"urgent",true},{"kind","dead"},{"priority",110},{"params",{{"kind","dead"},{"last_death",s.value("last_death",J())},{"dimension",s.value("dimension",std::string("overworld"))}}}};
   if(!s.value("ready",false))return {{"urgent",false},{"reason","等待就绪"}};
   auto pressure=snap.value("tacticalHistory",J::object());int hits=pressure.value("recentHits",0);double wear=pressure.value("armorWear",0.0);bool armorLost=pressure.value("armorLost",false);
   for(auto event:snap.value("events",J::array()))if(event.value("type",std::string())=="hurt")hits=std::max(hits,1);
-  J enemy;int close=0,near=0;bool creeper=false,ranged=false,blockedThreat=false;double closest=999;
+  J enemy,direct,locked;int close=0,near=0;bool creeper=false,ranged=false,blockedThreat=false;double closest=999;
   for(auto e:snap.value("entities",J::array()))if(hostile(s,e)&&entityDistance(s,e)<=16){
     double d=entityDistance(s,e);if(sameBlockedGeometry(snap,s,e)&&hits==0&&wear==0)blockedThreat=true;
-    if(d<closest){closest=d;enemy=e;}if(d<=4.5)close++;if(d<=7)near++;
+    if(nearer(s,e,enemy)){closest=d;enemy=e;}
+    if(threat(s,e)){
+      if(e.value("id",-1)==lockedId)locked=e;
+      if(nearer(s,e,direct))direct=e;
+    }
+    if(d<=4.5)close++;if(d<=7)near++;
     if(name(e)=="creeper"&&d<=4.5)creeper=true;
     if(std::set<std::string>{"skeleton","stray","bogged","pillager","witch","blaze","ghast"}.count(name(e))&&d<=14)ranged=true;
   }
+  if(!locked.is_null())direct=locked;
   bool fragile=false;auto inv=snap.value("inventory",J::object());
   static const std::map<std::string,std::array<int,4>> limits={{"leather",{55,80,75,65}},{"golden",{77,112,105,91}},{"chainmail",{165,240,225,195}},{"iron",{165,240,225,195}},{"diamond",{363,528,495,429}},{"netherite",{407,592,555,481}}};
   for(const auto& piece:inv.value("armor",J::object()))if(piece.is_object()){
@@ -43,6 +57,7 @@ J assess(const J& snap){
     if(remaining<=std::max(16,int(maximum*.2)))fragile=true;
   }
   double reference=std::max(s.value("health",20.0),pressure.value("peakHealth",s.value("max_health",20.0)));
+  const auto last=snap.value("nativeCombat",J::object()).value("last",J::object());
   std::string kind;int priority=0;
   if(s.value("in_lava",false)){kind="lava";priority=100;}
   else if(s.value("submerged",false)){kind="drowning";priority=95;}
@@ -56,10 +71,10 @@ J assess(const J& snap){
   else if(!enemy.is_null()&&(hits>=3||wear>=8||armorLost)){kind="damage_pressure";priority=70;}
   else if(!enemy.is_null()&&fragile){kind="armor_risk";priority=68;}
   else if(ranged&&hits>0){kind="ranged_pressure";priority=65;}
-  else if(!enemy.is_null()&&snap.value("nativeCombat",J::object()).value("last",J::object()).value("stopReason",std::string())=="aim_missed"&&snap["nativeCombat"]["last"].value("entityId",-1)==enemy.value("id",-2)){kind="ineffective_combat";priority=65;}
+  else if(!direct.is_null()&&last.value("stopReason",std::string())=="aim_missed"&&last.value("entityId",-1)==direct.value("id",-2)){kind="ineffective_combat";priority=65;enemy=direct;}
   else if(blockedThreat){kind="blocked_threat";priority=77;}
-  else if(!enemy.is_null()&&threat(s,enemy)){kind="combat";priority=76;}
-  J params={{"kind",kind},{"pressure",{{"recentHits",hits},{"armorWear",wear},{"armorLost",armorLost},{"nearbyHostiles",near},{"closeHostiles",close},{"peakHealth",reference}}}};if(!enemy.is_null())params["entity_id"]=enemy["id"];
+  else if(!direct.is_null()){kind="combat";priority=76;enemy=direct;}
+  J params={{"kind",kind},{"pressure",{{"recentHits",hits},{"armorWear",wear},{"armorLost",armorLost},{"nearbyHostiles",near},{"closeHostiles",close},{"peakHealth",reference}}}};if(!enemy.is_null()){params["entity_id"]=enemy["id"];if(enemy.value("confirmed_attacker",false))params["confirmed_attacker"]=true;}
   return {{"urgent",!kind.empty()},{"safe",kind.empty()&&s.value("on_ground",false)},{"kind",kind},{"priority",priority},{"params",params}};
 }
 J Engine::combat(const J& p){
@@ -70,7 +85,21 @@ J Engine::combat(const J& p){
   auto setBlocking=[&](bool value){if(!shield||blocking==value)return;if(value)api("posture",{{"shield",true}});else api("posture",J::object());blocking=value;};
   auto finish=[&](std::string why){api("posture",J::object());J last={{"at",wallms()},{"entityId",enemy.is_object()?enemy.value("id",requested):requested},{"name",enemy.is_object()?name(enemy):std::string()},{"botPos",s["pos"]},{"targetPos",enemy.is_object()?enemy.value("pos",J()):J()},{"stopReason",why},{"hitsAttempted",hits},{"targetPackets",packets},{"damageConfirmed",damage}};state["combat"]["last"]=last;save();progress("combat_finished",last);return last;};
   J observedEnemies=J::array();double peakHealth=s.value("health",20.0);std::string sightKey;bool sightKnown=false,sightBlocked=false;
-  auto readTarget=[&](bool initial){auto found=api("getEntities",{{"radius",16},{"types",hunting?J::array({"hostile","cow","mooshroom","horse","donkey","mule"}):J::array({"hostile"})}});observedEnemies=found.value("entities",J::array());for(auto e:observedEnemies)if((requested<0||e.value("id",-1)==requested)&&(!enemy.is_object()||e.value("id",-1)==enemy.value("id",-2))&&(hunting?leatherAnimal(e)&&e.contains("pos")&&e.value("visible",true)&&e.value("line_of_sight",true)&&(!initial||(entityDistance(s,e)<=3.6&&std::abs(e["pos"][1].get<double>()-s["pos"][1].get<double>())<1.8)):(initial?threat(s,e,p.value("confirmed_attacker",false)):e.value("visible",true)&&e.contains("pos"))))return e;return J();};
+  int lockedId=requested;
+  auto readTarget=[&](){
+    auto found=api("getEntities",{{"radius",16},{"types",hunting?J::array({"hostile","cow","mooshroom","horse","donkey","mule"}):J::array({"hostile"})}});
+    observedEnemies=found.value("entities",J::array());J best;
+    for(const auto& e:observedEnemies){
+      const int id=e.value("id",-1);
+      if(id<0||(lockedId>=0&&id!=lockedId))continue;
+      if(hunting){
+        if(!leatherAnimal(e)||!e.contains("pos")||!e.value("visible",true)||!e.value("line_of_sight",true)||entityDistance(s,e)>3.6||std::abs(e["pos"][1].get<double>()-s["pos"][1].get<double>())>=1.8)continue;
+      }else if(!threat(s,e,id==requested&&p.value("confirmed_attacker",false)))continue;
+      if(nearer(s,e,best))best=e;
+    }
+    if(!best.is_null())lockedId=best.at("id").get<int>();
+    return best;
+  };
   // Short positioning uses verified ground and never starts a pathfinder chase.
   auto closeGap=[&](){
     const double dx=enemy["pos"][0].get<double>()-s["pos"][0].get<double>(),dz=enemy["pos"][2].get<double>()-s["pos"][2].get<double>(),d=std::hypot(dx,dz);
@@ -85,7 +114,7 @@ J Engine::combat(const J& p){
   try{while(true){
     s=status(false);
     if(s.value("in_water",false)||s.value("submerged",false)||s.value("in_lava",false))return survive({{"kind","water_exit"},{"combatAttempted",true}});
-    auto current=readTarget(true);peakHealth=std::max(peakHealth,s.value("health",20.0));auto risk=assess({{"status",s},{"inventory",inventory()},{"entities",observedEnemies},{"nativeCombat",state.value("combat",J::object())},{"tacticalHistory",{{"peakHealth",peakHealth}}}});
+    auto current=readTarget();peakHealth=std::max(peakHealth,s.value("health",20.0));auto risk=assess({{"status",s},{"inventory",inventory()},{"entities",observedEnemies},{"nativeCombat",state.value("combat",J::object())},{"tacticalHistory",{{"peakHealth",peakHealth}}}},lockedId);
     if(risk.value("urgent",false)&&risk.value("kind",std::string())!="combat"){auto params=risk["params"];params["combatAttempted"]=true;progress("combat_protection_handoff",{{"kind",risk["kind"]},{"pressure",params["pressure"]}});return survive(params);}
     if(current.is_null())return finish(hits?"target_left_view":"no_direct_threat");enemy=current;
     if(s.value("health",20.0)<=5)return survive({{"kind","low_health"},{"combatAttempted",true}});
@@ -104,16 +133,17 @@ J Engine::combat(const J& p){
     setBlocking(false);
     // Aim from the latest scan and attack in the same request, without
     // waiting for a jump arc or delegating combat timing to a model.
-    current=readTarget(false);if(current.is_null())return finish("target_left_view");enemy=current;s=status(false);
+    s=status(false);current=readTarget();if(current.is_null())return finish("target_left_view");enemy=current;
     if(s.value("in_water",false)||s.value("in_lava",false))return survive({{"combatAttempted",true}});
     auto aim=aimAtBody(s,enemy);auto shot=api("control",{{"hit",true},{"yaw",aim["yaw"]},{"pitch",aim["pitch"]},{"ms",50},{"stop_on",J::array()}});lastSwing=clockms();hits++;
-    bool targetPacket=false;J hitBlock;for(auto hit:shot.value("hits",J::array())){auto target=hit.value("entity",J());if(target.is_object()&&target.value("id",-1)==enemy.value("id",-2))targetPacket=true;if(hit.contains("block"))hitBlock=hit["block"];}
+    bool targetPacket=false,otherPacket=false;J hitBlock;for(auto hit:shot.value("hits",J::array())){auto target=hit.value("entity",J());if(target.is_object()&&target.value("id",-1)==enemy.value("id",-2))targetPacket=true;else if(target.is_object())otherPacket=true;if(hit.contains("block"))hitBlock=hit["block"];}
     if(targetPacket){packets++;misses=0;}else misses++;
     J strike={{"at",wallms()},{"entityId",enemy["id"]},{"name",name(enemy)},{"botPos",s["pos"]},{"targetPos",enemy["pos"]},{"targetHeight",bodyHeight(enemy)},{"aim",aim},{"hitsAttempted",hits},{"targetPacket",targetPacket},{"hitBlock",hitBlock},{"response",shot}};
     state["combat"]["lastStrike"]=strike;save();progress("combat_strike",strike);
+    if(otherPacket)return finish("target_obstructed");
     setBlocking(true);
     J after=enemy;
-    if(enemy.contains("health")){after=readTarget(false);if(after.is_null())return finish("target_left_view");if(after.contains("health")&&after["health"].is_number()&&after["health"]<enemy["health"]){damage++;misses=0;}}
+    if(enemy.contains("health")){after=readTarget();if(after.is_null())return finish("target_left_view");if(after.contains("health")&&after["health"].is_number()&&after["health"]<enemy["health"]){damage++;misses=0;}}
     // Missing health is unknown, not proof that the swing missed. Packets
     // confirm only which entity was selected, never server-side damage.
     if(!targetPacket&&!hitBlock.is_null())return finish("sight_blocked");

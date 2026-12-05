@@ -9,11 +9,13 @@ int main(int argc,char**argv){
   using namespace mc;std::string line;
   const auto output=[](const J& message){std::cout<<message.dump(-1,' ',false,J::error_handler_t::replace)<<std::endl;};
   if(argc>1&&std::string(argv[1])=="--monitor"){
-    struct Harm {long long at;double wear;bool lost;};std::deque<Harm> harms;J previous;std::map<int,long long> attackers;long long lastSeq=-1;double peakHealth=20;
+    struct Harm {long long at;double wear;bool lost;};std::deque<Harm> harms;J previous;std::map<int,long long> attackers;long long lastSeq=-1;double peakHealth=20;int lockedId=-1;
     while(std::getline(std::cin,line)){try{
       auto snap=J::parse(line);auto s=snap.value("status",J::object());const auto now=clockms();bool hurt=false,lost=false;double wear=0;
       if(s.is_object()&&!s.value("alive",true)){previous=J();harms.clear();peakHealth=20;}
       if(previous.is_object()&&s.is_object()){
+        auto old=previous.value("status",J::object());
+        if(old.value("dimension",std::string())!=s.value("dimension",std::string())||old.value("server",std::string())!=s.value("server",std::string()))lockedId=-1;
         if(s.value("health",20.0)<previous.value("status",J::object()).value("health",20.0))hurt=true;
         auto oldArmor=previous.value("inventory",J::object()).value("armor",J::object()),armor=snap.value("inventory",J::object()).value("armor",J::object());
         for(auto it=oldArmor.begin();it!=oldArmor.end();++it)if(it.value().is_object()&&armor.contains(it.key())){const auto& item=armor[it.key()];if(item.is_null())lost=true;else if(item.is_object()&&name(item)==name(it.value()))wear=std::max(wear,item.value("durability_used",0.0)-it.value().value("durability_used",0.0));}
@@ -24,7 +26,9 @@ int main(int argc,char**argv){
       if(hurt||wear>0||lost)harms.push_back({now,wear,lost});while(!harms.empty()&&now-harms.front().at>10000)harms.pop_front();
       double totalWear=0;bool lostRecently=false;for(const auto& harm:harms){totalWear+=harm.wear;lostRecently=lostRecently||harm.lost;}peakHealth=std::max(peakHealth,s.value("health",20.0));
       snap["tacticalHistory"]={{"recentHits",harms.size()},{"armorWear",totalWear},{"armorLost",lostRecently},{"peakHealth",peakHealth}};previous=snap;
-      output(assess(snap));
+      auto decision=assess(snap,lockedId);
+      lockedId=decision.value("kind",std::string())=="combat"?decision.at("params").at("entity_id").get<int>():-1;
+      output(decision);
     }catch(const std::exception&e){output(J{{"urgent",false},{"error",e.what()}});}}return 0;
   }
   try{if(!std::getline(std::cin,line))return 1;auto init=J::parse(line);Engine engine(init);try{auto result=engine.run(init.at("job"),init.value("params",J::object()));engine.progress("finished",{{"remainingMs",0}});std::cout<<J({{"kind","result"},{"result",result},{"state",engine.snapshot()}}).dump()<<std::endl;return 0;}catch(const Failure&e){if(!recoverableWarning(e.code))throw;engine.progress("warning",{{"code",e.code},{"message",e.what()}});std::cout<<J({{"kind","result"},{"result",{{"warning",true},{"code",e.code},{"message",e.what()},{"details",e.details}}},{"state",engine.snapshot()}}).dump()<<std::endl;return 0;}}

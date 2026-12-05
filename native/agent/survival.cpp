@@ -75,6 +75,7 @@ J Engine::survive(const J& p){
     int lastRecoveryFood=-1;
     long long lastHealingAt=0;
     const long long protectionStarted=clockms();
+    int defenseTarget=-1;
     while(true){
       s=status(false);if(s.value("in_water",false)||s.value("submerged",false)){reachShore();continue;}if(s.value("in_lava",false))return survive({{"kind","lava"},{"combatAttempted",true}});
       inv=inventory();shield=count(inv,"shield")>0;if(shield)equip("shield","off-hand");
@@ -87,7 +88,7 @@ J Engine::survive(const J& p){
       }
       auto entities=api("getEntities",{{"radius",16},{"types",J::array({"hostile"})}}).value("entities",J::array());J threats=J::array();double nearest=999;J closest;
       // Occlusion after sealing a pocket is not evidence that enemies left.
-      for(auto e:entities){if(!e.contains("pos"))continue;auto n=name(e);bool neutral=std::set<std::string>{"enderman","zombified_piglin","piglin","wolf","bee","polar_bear","iron_golem","llama","trader_llama"}.count(n)||(n=="spider"&&s.value("is_day",false));if(neutral&&!e.value("aggressive",false)&&!e.value("angry",false)&&!e.value("confirmed_attacker",false)&&e.value("id",-2)!=p.value("entity_id",-1))continue;double d=0;for(int i=0;i<3;i++)d+=std::pow(e["pos"][i].get<double>()-s["pos"][i].get<double>(),2);d=std::sqrt(d);double safe=std::set<std::string>{"skeleton","stray","bogged","pillager","witch","blaze","ghast"}.count(n)?14:(lowHealth?10:8);if(d<safe){threats.push_back(e);if(d<nearest){nearest=d;closest=e;}}}
+      for(auto e:entities){if(!e.contains("pos")||e.value("id",-1)<0||(e.contains("health")&&e["health"].is_number()&&e["health"]<=0))continue;auto n=name(e);bool neutral=std::set<std::string>{"enderman","zombified_piglin","piglin","wolf","bee","polar_bear","iron_golem","llama","trader_llama"}.count(n)||(n=="spider"&&s.value("is_day",false));if(neutral&&!e.value("aggressive",false)&&!e.value("angry",false)&&!e.value("confirmed_attacker",false)&&e.value("id",-2)!=p.value("entity_id",-1))continue;double d=0;for(int i=0;i<3;i++)d+=std::pow(e["pos"][i].get<double>()-s["pos"][i].get<double>(),2);d=std::sqrt(d);double safe=std::set<std::string>{"skeleton","stray","bogged","pillager","witch","blaze","ghast"}.count(n)?14:(lowHealth?10:8);if(d<safe){threats.push_back(e);if(d<nearest||(d==nearest&&e.value("id",-1)<closest.value("id",-1))){nearest=d;closest=e;}}}
       if(threats.empty()){
         bool deferHealing=false;
         if(lowHealth&&s.value("health",20.0)<recoveryHealth(s)){
@@ -182,8 +183,13 @@ J Engine::survive(const J& p){
       }
       if(moved)continue;
       if(closest.is_object()){
-        const double dx=closest["pos"][0].get<double>()-s["pos"][0].get<double>();
-        const double dz=closest["pos"][2].get<double>()-s["pos"][2].get<double>();
+        J target=closest;
+        if(s.value("health",20.0)>5.0){
+          for(const auto& e:threats)if(e.value("id",-1)==defenseTarget){target=e;break;}
+          defenseTarget=target.at("id").get<int>();
+        }else defenseTarget=-1;
+        const double dx=target["pos"][0].get<double>()-s["pos"][0].get<double>();
+        const double dz=target["pos"][2].get<double>()-s["pos"][2].get<double>();
         const double d=std::hypot(dx,dz);
         const double yaw=std::atan2(-dx,-dz);
         if(s.value("health",20.0)<=5.0){
@@ -191,7 +197,7 @@ J Engine::survive(const J& p){
           api("posture",J::object());
           api("control",{{"forward",true},{"sprint",true},{"jump",true},{"yaw",awayYaw},{"ms",180},{"stop_on",J::array({"death"})}});
         }else{
-          const std::string targetName=name(closest);
+          const std::string targetName=name(target);
           const bool creeper=targetName=="creeper";
           const bool ranged=std::set<std::string>{"skeleton","stray","bogged","pillager","illusioner","witch","blaze","ghast"}.count(targetName);
           const bool tooClose=d<2.65;
@@ -222,12 +228,12 @@ J Engine::survive(const J& p){
           else api("posture",J::object());
           const bool swing=!creeper;
           J control={{"forward",approach},{"back",retreat},{"sprint",false},{"yaw",yaw},{"ms",100},{"stop_on",J::array({"death"})}};
-          if(swing){control["hit"]=true;control["hit_interval_ms"]=500;}
+          if(swing){control["hit"]=true;control["pitch"]=aimAtBody(s,target)["pitch"];}
           api("control",control);
         }
         s=status(false);
         if(s.value("health",20.0)<=5.0&&s.value("on_ground",false))api("posture",{{"shield",shield}});
-        progress(s.value("health",20.0)<=5.0?"protection_flee_no_route":"protection_fight_no_route",{{"kind",kind},{"entityId",closest.value("id",-1)},{"distance",d},{"health",s.value("health",0.0)}});
+        progress(s.value("health",20.0)<=5.0?"protection_flee_no_route":"protection_fight_no_route",{{"kind",kind},{"entityId",target.value("id",-1)},{"distance",d},{"health",s.value("health",0.0)}});
         holding=false;
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
         continue;

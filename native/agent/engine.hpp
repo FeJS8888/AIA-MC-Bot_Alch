@@ -118,5 +118,6 @@ class Engine {
   J run(std::string job,const J& params);
   void setDeath(const J& death){state["death"]=death;if(state.contains("combat")&&state["combat"].is_object())state["combat"].erase("healingDeferred");save();}
 };
-J assess(const J& snapshot);
+J aimAtBody(const J& status,const J& entity);
+J assess(const J& snapshot,int lockedId=-1);
 }

@@ -93,3 +93,41 @@ test('native Tac chases ranged targets and lets a surrounding pack preempt comba
 test('unchanged wall geometry hands Tac to protection, movement rearms ordinary combat',async()=>{
   await scenario({},async b=>{const snap={status:{alive:true,ready:true,health:20,pos:[.5,64,.5]},entities:[{id:7,name:'spider',type:'hostile',pos:[2.5,64,.5],dist:2}],nativeCombat:{last:{entityId:7,stopReason:'sight_blocked',botPos:[.5,64,.5],targetPos:[2.5,64,.5]}}};assert.equal((await monitor(b,snap)).kind,'blocked_threat');snap.entities[0].pos=[2.5,64,1.5];assert.equal((await monitor(b,snap)).kind,'combat');});
 });
+
+test('Tac selects the nearest direct threat, regardless of entity order',async()=>{
+  await scenario({},async b=>{
+    const status={alive:true,ready:true,health:20,on_ground:true,pos:[0,64,0]};
+    const mob=(id,name,pos,extra={})=>({id,name,pos,type:'hostile',...extra});
+    const entities=[mob(6,'zombie',[0,67,0]),mob(5,'skeleton',[4,64,0],{health:0}),mob(12,'skeleton',[9,64,0]),mob(9,'skeleton',[8,64,0]),mob(8,'skeleton',[-8,64,0])];
+    for(const ordered of [entities,entities.toReversed()]){
+      const decision=await monitor(b,{status,entities:ordered});
+      assert.equal(decision.kind,'combat');assert.equal(decision.params.entity_id,8);
+    }
+  });
+});
+test('combat without a supplied ID locks the nearest threat and keeps it when a closer mob appears before the swing',async()=>{
+  const w=world({killAfter:1});let scans=0;
+  await scenario({async request(url,opts){
+    const response=await w.api.request(url,opts);
+    if(url==='/get_entities'&&response.result.entities.length){
+      const x=++scans===1?9:-.5;
+      response.result.entities.unshift({id:8,name:'skeleton',type:'hostile',pos:[x,64,.5]});
+    }
+    return response;
+  }},async b=>{const out=await b.run('jump_attack',{}).promise;assert.equal(out.result.entityId,7);assert.equal(out.result.targetPackets,1);assert.equal(w.hits,1);});
+});
+test('Tac does not swing if the locked mob ceases to be a threat before the hit',async()=>{
+  const w=world();let scans=0;
+  await scenario({async request(url,opts){
+    const response=await w.api.request(url,opts);
+    if(url==='/get_entities'&&++scans>=2)response.result.entities[0].line_of_sight=false;
+    return response;
+  }},async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(out.result.stopReason,'target_left_view');assert.equal(w.attempts,0);});
+});
+test('a hit intercepted by another entity is not credited or repeated',async()=>{
+  const w=world({miss:true});await scenario({async request(url,opts){
+    const response=await w.api.request(url,opts);
+    if(url==='/control'&&opts.body.hit)response.result.hits[0].entity={id:12,name:'cow'};
+    return response;
+  }},async b=>{const out=await b.run('jump_attack',{entity_id:7}).promise;assert.equal(out.result.stopReason,'target_obstructed');assert.equal(out.result.targetPackets,0);assert.equal(w.attempts,1);});
+});
