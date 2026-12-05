@@ -140,7 +140,7 @@ J Engine::explore(const J& p){
             reason="cave_threat_blocked";break;
           }
           progress("cave_enemy_engagement",{{"id",target.value("id",-1)},{"name",name(target)},{"distance",nearest},{"remainingNearby",visible.size()}});
-          const auto combatResult=combat({{"entity_id",targetId}});
+          const auto combatResult=closeCombat({{"entity_id",targetId}});
           const auto combatStop=combatResult.value("stopReason",std::string("unknown"));
           if(combatStop!="target_left_view"&&combatStop!="no_direct_threat"&&combatStop!="protection_safe"){
             auto& blockedNode=nodes[jp(feet).dump()];

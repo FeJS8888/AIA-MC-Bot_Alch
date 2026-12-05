@@ -65,7 +65,7 @@ J assess(const J& snap,int lockedId){
   else if(s.contains("velocity")&&s["velocity"].is_array()&&s["velocity"][1].get<double>()<-10&&!s.value("on_ground",false)){kind="fall";priority=90;}
   else if(s.value("in_water",false)){kind="water_exit";priority=85;}
   else if(s.value("health",20.0)<=5
-      &&(closest<10||ranged||!healingDeferred(s,snap.value("nativeCombat",J::object())))){kind="low_health";priority=80;}
+      &&(closest<10||ranged||!healingDeferred(s,snap.value("nativeCombat",J::object())))){kind="low_health";priority=84;}
   else if(creeper){kind="creeper";priority=78;}
   else if(close>=2||near>=3){kind="surrounded";priority=82;}
   else if(!enemy.is_null()&&(hits>=3||wear>=8||armorLost)){kind="damage_pressure";priority=70;}
@@ -77,7 +77,47 @@ J assess(const J& snap,int lockedId){
   J params={{"kind",kind},{"pressure",{{"recentHits",hits},{"armorWear",wear},{"armorLost",armorLost},{"nearbyHostiles",near},{"closeHostiles",close},{"peakHealth",reference}}}};if(!enemy.is_null()){params["entity_id"]=enemy["id"];if(enemy.value("confirmed_attacker",false))params["confirmed_attacker"]=true;}
   return {{"urgent",!kind.empty()},{"safe",kind.empty()&&s.value("on_ground",false)},{"kind",kind},{"priority",priority},{"params",params}};
 }
+J Engine::attackEntity(const J& target){
+  const int id=target.at("id").get<int>();
+  api("posture",J::object());
+  progress("combat_attack",{{"entityId",id},{"timeout",20000}});
+  J result;
+  try {
+    result=api("attack",{{"entity_id",id},{"timeout",20000}});
+    result["stopReason"]=result.at("killed").get<bool>()?"target_killed":"attack_timeout";
+  } catch(const Failure& error){
+    if(error.code!="no_such_entity")throw;
+    result={{"stopReason","target_left_view"}};
+  }
+  result["entityId"]=id;
+  state["combat"]["last"]=result;
+  save();progress("combat_finished",result);
+  return result;
+}
+
 J Engine::combat(const J& p){
+  if(p.value("hunt",false))return closeCombat(p);
+  const bool old=rescue;struct Restore{bool& flag;bool value;~Restore(){flag=value;}} restore{rescue,old};rescue=true;
+  const int requested=p.value("entity_id",-1);
+  auto entities=api("getEntities",{{"radius",16}}).value("entities",J::array());
+  auto inv=inventory();auto s=status(false);
+  auto risk=assess({{"status",s},{"entities",entities},{"inventory",inv},{"nativeCombat",state.value("combat",J::object())}},requested);
+  if(risk.value("urgent",false)&&risk.value("kind",std::string())!="combat"){
+    auto params=risk.at("params");params["combatAttempted"]=true;
+    progress("combat_protection_handoff",params);
+    return survive(params);
+  }
+  J target;
+  for(const auto& e:entities){
+    if(requested>=0&&e.value("id",-1)!=requested)continue;
+    if(threat(s,e,requested>=0&&p.value("confirmed_attacker",false))&&nearer(s,e,target))target=e;
+  }
+  if(target.is_null())return {{"stopReason","no_direct_threat"}};
+  return attackEntity(target);
+}
+
+// Hunting and cave surveys engage within their checked work area.
+J Engine::closeCombat(const J& p){
   const bool old=rescue;struct Restore{bool& flag;bool value;~Restore(){flag=value;}} restore{rescue,old};rescue=true;
   auto s=status(false);const int requested=p.value("entity_id",-1);const bool hunting=p.value("hunt",false)&&requested>=0;int hits=0,packets=0,misses=0,damage=0;J enemy;std::string weapon;
   auto inv=inventory();for(std::string w:{"netherite_sword","diamond_sword","iron_sword","stone_sword","netherite_axe","diamond_axe","iron_axe","stone_axe","wooden_sword"})if(count(inv,w)){equip(w);weapon=w;break;}

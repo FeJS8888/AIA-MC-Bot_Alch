@@ -191,45 +191,16 @@ J Engine::survive(const J& p){
         const double dx=target["pos"][0].get<double>()-s["pos"][0].get<double>();
         const double dz=target["pos"][2].get<double>()-s["pos"][2].get<double>();
         const double d=std::hypot(dx,dz);
-        const double yaw=std::atan2(-dx,-dz);
         if(s.value("health",20.0)<=5.0){
           const double awayYaw=std::atan2(dx,dz);
           api("posture",J::object());
           api("control",{{"forward",true},{"sprint",true},{"jump",true},{"yaw",awayYaw},{"ms",180},{"stop_on",J::array({"death"})}});
-        }else{
-          const std::string targetName=name(target);
-          const bool creeper=targetName=="creeper";
-          const bool ranged=std::set<std::string>{"skeleton","stray","bogged","pillager","illusioner","witch","blaze","ghast"}.count(targetName);
-          const bool tooClose=d<2.65;
-          const bool tooFar=!ranged&&!creeper&&d>3.0;
-          bool stepSafe=false;
-          if((tooClose||tooFar)&&d>.01&&s.value("on_ground",false)){
-            const double travel=std::min(.32,std::abs(d-(tooClose?2.85:2.9)));
-            const double sign=tooClose?-1.0:1.0;
-            const P feet=point(s["pos"]);std::vector<P> route;P previous=feet;
-            const int steps=std::max(1,int(std::ceil(travel/.10)));
-            for(int i=1;i<=steps;i++){
-              P cell;const double t=travel*i/steps;
-              cell[0]=int(std::floor(s["pos"][0].get<double>()+sign*dx/d*t));cell[1]=feet[1];
-              cell[2]=int(std::floor(s["pos"][2].get<double>()+sign*dz/d*t));
-              route.push_back(cell);
-              if(cell[0]!=previous[0]&&cell[2]!=previous[2]){route.push_back({cell[0],cell[1],previous[2]});route.push_back({previous[0],cell[1],cell[2]});}
-              previous=cell;
-            }
-            stepSafe=std::all_of(route.begin(),route.end(),[&](P cell){return stand(cell);});
+        }else if(name(target)!="creeper"){
+          auto attack=attackEntity(target);
+          if(attack.value("stopReason",std::string())=="attack_timeout"){
+            protection["lastPos"]=s["pos"];save();
+            return {{"protected",false},{"stopReason","protection_unresolved"},{"kind",kind},{"moves",moves},{"attack",attack}};
           }
-          const bool retreat=tooClose&&stepSafe;
-          const bool approach=tooFar&&stepSafe;
-          // Creepers can explode inside sword reach; ranged mobs can attack
-          // from afar. Hold a shield against those threats instead of
-          // closing the gap. For ordinary melee mobs, only move along a
-          // freshly verified short step and stay near the edge of sword range.
-          if((creeper||ranged||tooClose)&&shield)api("posture",{{"shield",true}});
-          else api("posture",J::object());
-          const bool swing=!creeper;
-          J control={{"forward",approach},{"back",retreat},{"sprint",false},{"yaw",yaw},{"ms",100},{"stop_on",J::array({"death"})}};
-          if(swing){control["hit"]=true;control["pitch"]=aimAtBody(s,target)["pitch"];}
-          api("control",control);
         }
         s=status(false);
         if(s.value("health",20.0)<=5.0&&s.value("on_ground",false))api("posture",{{"shield",shield}});

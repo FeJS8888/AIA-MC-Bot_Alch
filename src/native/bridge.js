@@ -10,7 +10,7 @@ const ENDPOINTS = {
   getEntities: ["/get_entities"], findBlocks: ["/find_blocks"], moveTo: ["/move_to"],
   dig: ["/dig"], place: ["/place"], equip: ["/equip"], craft: ["/craft"],
   windowView: ["/window/view"], windowAct: ["/window/act"], posture: ["/posture"],
-  control: ["/control"], look: ["/look"], useItem: ["/use_item"], interact: ["/interact"], drop: ["/drop"]
+  attack: ["/attack"], control: ["/control"], look: ["/look"], useItem: ["/use_item"], interact: ["/interact"], drop: ["/drop"]
 };
 export const errorData = error => ({ code: error?.code || "native_error", message: error?.message || String(error), details: { ...(error?.details || {}), ...(error?.status ? { httpStatus: error.status } : {}) } });
 const failure = (code, message, details) => Object.assign(new Error(message), { code, details });
